@@ -1,19 +1,19 @@
 {
-  "last_updated": "2026-10-08",
-  "last_verified": "2026-10-08",
-  "verified_at": "2026-10-08T04:36:37.471Z",
+  "last_updated": "2026-12-08",
+  "last_verified": "2026-12-08",
+  "verified_at": "2026-12-08T02:08:32.235Z",
   "sources": [
     {
       "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/us-east-1/index.csv",
-      "retrieved_at": "2026-10-08T04:36:36.878Z",
-      "sha256": "7b8df10121784165b0fadf4def5e0fca87dc380cc78a5d50cf383060c61f8fab",
-      "source_vintage": "2026-10-07T16:54:08Z"
+      "retrieved_at": "2026-12-08T02:08:31.612Z",
+      "sha256": "234b46144dd89e11b78933d2f6b0eff22c1908b1d338efb80ceb05557ac141f3",
+      "source_vintage": "2026-12-07T19:42:34Z"
     },
     {
       "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/us-east-1/index.csv",
-      "retrieved_at": "2026-10-08T04:36:37.168Z",
-      "sha256": "6c216380d45af7df6376624ac5f63e321168c29717efe938ccb26737be4fea60",
-      "source_vintage": "2026-10-06T22:40:50Z"
+      "retrieved_at": "2026-12-08T02:08:31.915Z",
+      "sha256": "d0c815bce266e2a365ab5e42cb8462c71480c2888eb3bdd0102715df8adbef98",
+      "source_vintage": "2026-12-07T23:57:30Z"
     }
   ],
   "refresh_policy": "automated",
