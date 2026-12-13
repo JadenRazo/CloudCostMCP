@@ -293,6 +293,12 @@ as `<region>/<name> (not in the generator mapping)`, and GCP fails with nothing
 written. Such an entry would otherwise be copied forward unchecked under each
 new verification date.
 
+A catalog price counts as current when its effective time is no more than 48
+hours old and not in the future. Google stamps prices daily at 08:00 UTC and
+publishes the stamp some hours later, so a healthy catalog is often more than a
+day behind in the hours after 08:00. A catalog that has stopped updating fails
+the refresh and the daily smoke step within two days.
+
 Inspect `sources` for provider effective time, completed retrieval, page/SKU
 counts and hashes. `generated_at` records successful snapshot generation;
 `verified_at` records consumer validation. `generator_inputs` identifies the

@@ -112,13 +112,25 @@ export function catalogMapping(sku: CatalogSku, rules: MappingRule[]): string | 
   return undefined;
 }
 
+// Google documents the latest price as effective within the last 12 hours. In
+// practice every SKU carries a daily 08:00Z stamp that is published some hours
+// later, so between 08:00Z and that publication the newest stamp is already
+// more than a day old. The limit here was 24 hours, which failed the refresh
+// and the Health smoke test in that window: on 2026-12-13 the catalog still
+// served the 2026-12-12T08:00:00Z stamp at 12:28Z, 28 hours old, having passed
+// at 06:54Z. 48 hours covers one late daily stamp. A catalog that has stopped
+// updating still fails within two days. Never substitute our clock for its date.
+export const MAX_CURRENT_PRICE_AGE_MS = 48 * 3_600_000;
+
 /** Return USD per usage unit, excluding free allowance just as gcosts does. */
 export function catalogRate(sku: CatalogSku, expectedUnit: string, now = Date.now()): number {
   const info = sku.pricingInfo.at(-1);
   const effective = Date.parse(info?.effectiveTime ?? "");
-  // No requested historical range: Google's latest price must be within 12h.
-  // Allow 24h for API clock variation; never substitute our clock for its date.
-  if (!Number.isFinite(effective) || effective > now || now - effective > 86_400_000) {
+  if (
+    !Number.isFinite(effective) ||
+    effective > now ||
+    now - effective > MAX_CURRENT_PRICE_AGE_MS
+  ) {
     // Say which of the three it was. On 2026-12-13 a run at 10:24Z failed on
     // a price stamped 2026-12-12T08:00:00Z, 26 hours old, and the bare message
     // could not tell that from a retired SKU or a price scheduled for later.
