@@ -10,8 +10,10 @@ export const CHECKS = [
   {
     key: "freshness",
     label: "Pricing data freshness",
+    // A refresh that failed for one provider still opens a pull request for the
+    // others, so merging it does not by itself clear a stale provider.
     action:
-      "merge the open pricing refresh pull request; if there is none, dispatch Refresh Pricing with preview=false",
+      "confirm the open pricing refresh pull request covers the stale provider, then merge it; if there is none, or it does not, dispatch Refresh Pricing with preview=false and read its log",
   },
   {
     key: "smoke",

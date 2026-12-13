@@ -88,7 +88,23 @@ jobs:
         run: |
           set +e
           npm audit --audit-level=high --omit=dev 2>&1 | tee advisories.txt
-          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          code=${PIPESTATUS[0]}
+          # npm audit exits 1 for an advisory and also when the registry's
+          # audit endpoint fails. Only a report that parsed and counted can say
+          # which, and the difference matters: reporting an outage as an
+          # advisory sends the owner after a fix that does not exist and hides
+          # the change when a real advisory arrives the next day.
+          if [ "$code" != "0" ]; then
+            npm audit --omit=dev --json > audit.json 2>/dev/null
+            found=$(jq -r '.metadata.vulnerabilities | (.high + .critical)' audit.json 2>/dev/null)
+            case "$found" in
+              ''|*[!0-9]*|0)
+                echo "npm audit exited $code without a countable high or critical finding; the result is unknown" | tee -a advisories.txt
+                code=2 ;;
+              *) code=1 ;;
+            esac
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
       # The refresh loop's own liveness, asked of the API rather than inferred
       # from a committed date. `last_updated` is data vintage; whether the

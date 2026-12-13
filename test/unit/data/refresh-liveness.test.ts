@@ -238,6 +238,13 @@ describe("refresh liveness run selection", () => {
     );
     expect(delivery?.if).toContain("!cancelled()");
 
+    // npm audit exits 1 for a registry failure as well as for an advisory.
+    // Only a counted report may claim an advisory; anything else is unknown.
+    const advisories = steps.find((step) => step.id === "advisories");
+    expect(advisories?.run).toContain("npm audit --omit=dev --json");
+    expect(advisories?.run).toContain(".metadata.vulnerabilities | (.high + .critical)");
+    expect(advisories?.run).toContain("code=2");
+
     const fail = steps.find((step) => step.name === "Fail the run if anything is unhealthy");
     expect(fail?.if).toBe("always()");
     expect(fail?.env?.DELIVERY).toBe("${{ steps.delivery.outputs.code }}");
