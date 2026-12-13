@@ -902,8 +902,8 @@ function contents(change: Json = {}): Json {
 }
 
 // The trailers the deliver job writes into the refresh commit.
-const trailers = (run = `${RUN_ID}/1`, exit = "0", unverified = "0") =>
-  `Refresh-Run: ${run}\nRefresh-Exit: ${exit}\nRefresh-Unverified: ${unverified}`;
+const trailers = (run = `${RUN_ID}/1`, exit = "0", unverified = "0", changed = "0") =>
+  `Refresh-Run: ${run}\nRefresh-Exit: ${exit}\nRefresh-Unverified: ${unverified}\nRefresh-Changed: ${changed}`;
 const refreshMessage = (lines = trailers()) =>
   `chore(pricing): weekly fallback refresh\n\n${lines}`;
 
@@ -1043,18 +1043,20 @@ const drifted = (count: number, first: string) =>
   `${count} pricing file(s) changed on main after the refresh read them (first: ${first})`;
 
 describe("delivery stamp", () => {
-  it("reads the run, attempt, exit code and unconfirmed count", () => {
+  it("reads the run, attempt, exit code, unconfirmed count and changed count", () => {
     expect(deliveryStamp(refreshMessage())).toEqual({
       runId: RUN_ID,
       runAttempt: 1,
       exit: 0,
       unverified: 0,
+      changed: 0,
     });
-    expect(deliveryStamp(refreshMessage(trailers("37587843867/3", "1", "12")))).toEqual({
+    expect(deliveryStamp(refreshMessage(trailers("37587843867/3", "1", "12", "7")))).toEqual({
       runId: 37587843867,
       runAttempt: 3,
       exit: 1,
       unverified: 12,
+      changed: 7,
     });
   });
 
@@ -1064,6 +1066,7 @@ describe("delivery stamp", () => {
       runAttempt: 1,
       exit: 0,
       unverified: 0,
+      changed: 0,
     });
   });
 
@@ -1073,6 +1076,7 @@ describe("delivery stamp", () => {
       "",
       "Refresh-Unverified: 0",
       "Co-authored-by: cloudcost-pricing[bot] <bot@example.com>",
+      "Refresh-Changed: 0",
       "Refresh-Exit: 0",
       `Refresh-Run: ${RUN_ID}/1`,
     ].join("\n");
@@ -1081,6 +1085,7 @@ describe("delivery stamp", () => {
       runAttempt: 1,
       exit: 0,
       unverified: 0,
+      changed: 0,
     });
   });
 
@@ -1089,14 +1094,24 @@ describe("delivery stamp", () => {
     ["a number", 42],
     ["an empty message", ""],
     ["a message without trailers", "chore(pricing): weekly fallback refresh"],
-    ["a missing Refresh-Run", `Refresh-Exit: 0\nRefresh-Unverified: 0`],
-    ["a missing Refresh-Exit", `Refresh-Run: ${RUN_ID}/1\nRefresh-Unverified: 0`],
-    ["a missing Refresh-Unverified", `Refresh-Run: ${RUN_ID}/1\nRefresh-Exit: 0`],
+    ["a missing Refresh-Run", trailers().replace(/^Refresh-Run: .*\n/, "")],
+    ["a missing Refresh-Exit", trailers().replace(/\nRefresh-Exit: 0\n/, "\n")],
+    ["a missing Refresh-Unverified", trailers().replace(/\nRefresh-Unverified: 0\n/, "\n")],
     ["a repeated Refresh-Run", refreshMessage() + `\nRefresh-Run: ${RUN_ID}/2`],
     ["a repeated Refresh-Exit with the same value", refreshMessage() + "\nRefresh-Exit: 0"],
     ["a repeated Refresh-Unverified", refreshMessage() + "\nRefresh-Unverified: 5"],
     ["an empty Refresh-Unverified", trailers(undefined, "0", "")],
-    ["a Refresh-Unverified with no value or space", trailers(undefined, "0", "").trimEnd()],
+    [
+      "a Refresh-Unverified with no value or space",
+      trailers(undefined, "0", "").replace("Refresh-Unverified: ", "Refresh-Unverified:"),
+    ],
+    ["a missing Refresh-Changed", trailers().replace(/\nRefresh-Changed: 0$/, "")],
+    ["a repeated Refresh-Changed", refreshMessage() + "\nRefresh-Changed: 0"],
+    ["an empty Refresh-Changed", trailers(undefined, "0", "0", "")],
+    ["a negative changed count", trailers(undefined, "0", "0", "-1")],
+    ["a fractional changed count", trailers(undefined, "0", "0", "0.5")],
+    ["a seven-digit changed count", trailers(undefined, "0", "0", "1000000")],
+    ["a changed count in words", trailers(undefined, "0", "0", "none")],
     ["an empty Refresh-Exit", trailers(undefined, "")],
     ["an empty Refresh-Run", trailers("")],
     ["a run id of zero", trailers("0/1")],
@@ -1117,6 +1132,16 @@ describe("delivery stamp", () => {
     ["lines ended by carriage returns alone", trailers().replace(/\n/g, "\r")],
   ])("returns null for %s", (_label, message) => {
     expect(deliveryStamp(message)).toBeNull();
+  });
+
+  it("needs every one of the four trailers", () => {
+    const names = ["Refresh-Run", "Refresh-Exit", "Refresh-Unverified", "Refresh-Changed"];
+    for (const name of names) {
+      const lines = trailers().split("\n");
+      expect(lines.filter((line) => line.startsWith(`${name}: `))).toHaveLength(1);
+      const without = lines.filter((line) => !line.startsWith(`${name}: `)).join("\n");
+      expect(deliveryStamp(refreshMessage(without))).toBeNull();
+    }
   });
 });
 
@@ -1250,6 +1275,21 @@ describe("refresh merge decision", () => {
     [
       "behind_by is missing",
       { comparison: comparison({ behind_by: undefined }) },
+      "the comparison with the default branch is incomplete",
+    ],
+    [
+      "behind_by is negative",
+      { comparison: comparison({ behind_by: -1 }) },
+      "the comparison with the default branch is incomplete",
+    ],
+    [
+      "behind_by is fractional",
+      { comparison: comparison({ behind_by: 0.5 }) },
+      "the comparison with the default branch is incomplete",
+    ],
+    [
+      "behind_by is a string",
+      { comparison: comparison({ behind_by: "0" }) },
       "the comparison with the default branch is incomplete",
     ],
   ])("does not merge when %s", (_label, change, reason) => {
@@ -1654,6 +1694,17 @@ describe("refresh merge decision: run binding", () => {
     ],
     ["the unconfirmed count is empty", stamped(trailers(undefined, "0", "")), NO_STAMP],
     [
+      "the refresh added or changed 3 prices",
+      stamped(trailers(undefined, "0", "0", "3")),
+      "the refresh added or changed 3 price(s)",
+    ],
+    [
+      "the refresh changed one price and confirmed every other",
+      stamped(trailers(undefined, "0", "0", "1")),
+      "the refresh added or changed 1 price(s)",
+    ],
+    ["the changed count is empty", stamped(trailers(undefined, "0", "0", "")), NO_STAMP],
+    [
       "only a catch-up merge carries the trailers",
       updated(1, {
         commits: [
@@ -1665,6 +1716,14 @@ describe("refresh merge decision: run binding", () => {
     ],
   ])("refuses when %s", (_label, input, reason) => {
     expect(mergeDecision(input, scope).reasons).toEqual([reason]);
+  });
+
+  it("lists every refresh result that keeps the pull request for the owner", () => {
+    expect(mergeDecision(stamped(trailers(undefined, "1", "2", "5")), scope).reasons).toEqual([
+      "the refresh script exited 1",
+      "the refresh kept 2 price(s) the provider did not confirm",
+      "the refresh added or changed 5 price(s)",
+    ]);
   });
 
   it.each<[string, string, number]>([
@@ -1873,6 +1932,18 @@ describe("refresh merge decision: pricing inputs on main", () => {
     expect(mergeDecision(withDrift(many), scope).action).toBe("merge");
   });
 
+  it.each<[string, Json]>([
+    ["added", { filename: "docs/new.md", status: "added" }],
+    ["removed", { filename: "docs/old.md", status: "removed" }],
+    ["modified", modified("docs/a.md")],
+    ["changed", { filename: "docs/mode.sh", status: "changed" }],
+    ["unchanged", { filename: "docs/same.md", status: "unchanged" }],
+    ["renamed", { filename: "docs/b.md", status: "renamed", previous_filename: "docs/a.md" }],
+    ["copied", { filename: "docs/c.md", status: "copied", previous_filename: "docs/a.md" }],
+  ])("merges when main has a %s file the refresh does not read", (_status, entry) => {
+    expect(mergeDecision(withDrift([entry]), scope).action).toBe("merge");
+  });
+
   it.each<[string, Json[], number, string]>([
     [
       "a price table",
@@ -1986,6 +2057,24 @@ describe("refresh merge decision: pricing inputs on main", () => {
     ["an entry has a numeric filename", withDrift([{ filename: 42, status: "modified" }])],
     ["an entry is null", withDrift([modified("docs/a.md"), null])],
     ["an entry is a bare string", withDrift(["data/aws-pricing/metadata.json"])],
+    [
+      "a rename that names no old path",
+      withDrift([{ filename: "archive/compute-engine.json", status: "renamed" }]),
+    ],
+    [
+      "a rename with an empty old path",
+      withDrift([
+        { filename: "archive/compute-engine.json", status: "renamed", previous_filename: "" },
+      ]),
+    ],
+    [
+      "a rename whose old path is not a string",
+      withDrift([{ filename: "archive/x.json", status: "renamed", previous_filename: 42 }]),
+    ],
+    ["a copy that names no old path", withDrift([{ filename: "docs/copy.md", status: "copied" }])],
+    ["an entry without a status", withDrift([{ filename: "docs/a.md" }])],
+    ["an unknown status", withDrift([{ filename: "docs/a.md", status: "moved" }])],
+    ["a status in another case", withDrift([{ filename: "docs/a.md", status: "Modified" }])],
   ])("refuses when %s", (_label, input) => {
     expect(mergeDecision(input, scope).reasons).toEqual([UNLISTED]);
   });
@@ -2099,13 +2188,18 @@ describe("refresh merge decision behind the default branch", () => {
     ]);
   });
 
-  it("does not update a behind branch from a failed refresh or one with unconfirmed prices", () => {
+  it("does not update a behind branch from a failed refresh or one that kept or changed prices", () => {
     const failed = behind(0, { refreshRun: refreshRun({ conclusion: "failure" }) });
     expect(mergeDecision(failed, scope).action).toBe("none");
     const message = refreshMessage(trailers(undefined, "0", "3"));
     const unconfirmed = behind(0, { commits: [deliveryCommit({ message })] });
     expect(mergeDecision(unconfirmed, scope).reasons).toEqual([
       "the refresh kept 3 price(s) the provider did not confirm",
+    ]);
+    const changedMessage = refreshMessage(trailers(undefined, "0", "0", "2"));
+    const changedPrices = behind(0, { commits: [deliveryCommit({ message: changedMessage })] });
+    expect(mergeDecision(changedPrices, scope).reasons).toEqual([
+      "the refresh added or changed 2 price(s)",
     ]);
   });
 });
@@ -2615,6 +2709,12 @@ describe("refresh merge application", () => {
         message: "Updating pull request branch.",
         url: `https://github.com/${REPOSITORY}/pull/64`,
       },
+      [WORKFLOW_PATH]: {
+        id: REFRESH_WORKFLOW_ID,
+        path: ".github/workflows/refresh-pricing.yml",
+        state: "active",
+      },
+      [RUNS_PATH]: [{ workflow_runs: [scheduledRun()] }],
       ...overrides,
     };
     return vi.fn((path: string, _method?: string, _fields?: Json) => {
@@ -2632,8 +2732,12 @@ describe("refresh merge application", () => {
       defaultBranch: "main",
       appSlug: APP_SLUG,
       api,
+      now: NOW,
       ...change,
     });
+  // Every read apply makes, in order, before its one write.
+  const READS = [[PULL], [REF], [WORKFLOW_PATH], [RUNS_PATH, true]];
+  const RECHECKED = "the latest production refresh changed after evaluation";
 
   it("does nothing for a decision of none", () => {
     const api = vi.fn();
@@ -2666,24 +2770,23 @@ describe("refresh merge application", () => {
     },
   );
 
-  it("reads the pull request and main again, then squash merges pinned to the evaluated head", () => {
+  it("reads the pull request, main and the latest refresh run again, then squash merges pinned to the evaluated head", () => {
     const api = applyApi();
     expect(run(decided("merge"), api)).toEqual({
       applied: true,
       reason: `merged as ${MERGED_SHA}`,
     });
-    expect(api.mock.calls).toEqual([[PULL], [REF], [`${PULL}/merge`, "PUT", MERGE_BODY]]);
+    expect(api.mock.calls).toEqual([...READS, [`${PULL}/merge`, "PUT", MERGE_BODY]]);
   });
 
-  it("reads the pull request and main again, then updates the branch pinned to the evaluated head", () => {
+  it("reads the pull request, main and the latest refresh run again, then updates the branch pinned to the evaluated head", () => {
     const api = applyApi();
     expect(run(decided("update"), api)).toEqual({
       applied: true,
       reason: "branch update requested",
     });
     expect(api.mock.calls).toEqual([
-      [PULL],
-      [REF],
+      ...READS,
       [`${PULL}/update-branch`, "PUT", { expected_head_sha: HEAD_SHA }],
     ]);
   });
@@ -2747,7 +2850,88 @@ describe("refresh merge application", () => {
       applied: false,
       reason: "GitHub did not confirm the merge",
     });
-    expect(api.mock.calls).toHaveLength(3);
+    expect(api.mock.calls).toEqual([...READS, [`${PULL}/merge`, "PUT", MERGE_BODY]]);
+  });
+
+  const later = { created_at: "2026-12-14T12:59:00Z", updated_at: "2026-12-14T12:59:30Z" };
+  it.each<[string, Json, unknown]>([
+    [
+      "a newer production run succeeded",
+      {},
+      [{ workflow_runs: [scheduledRun(), scheduledRun({ id: RUN_ID + 1, ...later })] }],
+    ],
+    [
+      "a newer production run started",
+      {},
+      [
+        {
+          workflow_runs: [
+            scheduledRun(),
+            scheduledRun({ id: RUN_ID + 1, ...later, status: "in_progress", conclusion: null }),
+          ],
+        },
+      ],
+    ],
+    ["the run has a newer attempt", {}, [{ workflow_runs: [scheduledRun({ run_attempt: 2 })] }]],
+    [
+      "the same run is in progress",
+      {},
+      [{ workflow_runs: [scheduledRun({ status: "in_progress", conclusion: null })] }],
+    ],
+    ["the same run failed", {}, [{ workflow_runs: [scheduledRun({ conclusion: "failure" })] }]],
+    ["no production run is listed", {}, [{ workflow_runs: [] }]],
+    ["the decision names no refresh run", { refreshRunId: undefined }, undefined],
+    ["the decision names the run as a string", { refreshRunId: String(RUN_ID) }, undefined],
+    ["the decision names no attempt", { refreshRunAttempt: undefined }, undefined],
+  ])("does not write when %s", (_label, change, runs) => {
+    for (const action of ["merge", "update"]) {
+      const api = applyApi(runs === undefined ? {} : { [RUNS_PATH]: runs });
+      expect(run(decided(action, change), api)).toEqual({ applied: false, reason: RECHECKED });
+      expect(api.mock.calls).toEqual(READS);
+    }
+  });
+
+  it.each<[string, Json]>([
+    [
+      "a preview dispatch",
+      { event: "workflow_dispatch", display_title: "Refresh Pricing (preview)" },
+    ],
+    ["a run on another branch", { head_branch: "feature/x" }],
+  ])("is not stopped by a newer run that is %s", (_label, change) => {
+    const newer = scheduledRun({ id: RUN_ID + 1, ...later, conclusion: "failure", ...change });
+    const api = applyApi({ [RUNS_PATH]: [{ workflow_runs: [scheduledRun(), newer] }] });
+    expect(run(decided("merge"), api)).toEqual({
+      applied: true,
+      reason: `merged as ${MERGED_SHA}`,
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      "the refresh workflow is disabled",
+      {
+        [WORKFLOW_PATH]: {
+          id: REFRESH_WORKFLOW_ID,
+          path: ".github/workflows/refresh-pricing.yml",
+          state: "disabled_manually",
+        },
+      },
+      "the current pricing refresh workflow is missing or disabled",
+    ],
+    [
+      "the runs list is not a list of pages",
+      { [RUNS_PATH]: { workflow_runs: [] } },
+      "invalid paginated refresh run response",
+    ],
+    [
+      "the runs list cannot be read",
+      { [RUNS_PATH]: new Error("HTTP 502: Bad Gateway") },
+      "HTTP 502",
+    ],
+  ])("throws, without writing, when %s", (_label, overrides, message) => {
+    const api = applyApi(overrides);
+    expect(() => run(decided("merge"), api)).toThrow(message);
+    expect(api.mock.calls.filter(([, method]) => method === "PUT")).toEqual([]);
   });
 
   it("lets a failed request reach the command, which records it", () => {
@@ -2846,9 +3030,36 @@ describe("refresh merge confirmation before acting", () => {
     expect(api.mock.calls.slice(count)).toEqual([
       [PULL],
       [MAIN_REF],
+      [WORKFLOW_PATH],
+      [RUNS_PATH, true],
       [`${PULL}/merge`, "PUT", MERGE_BODY],
     ]);
     expect(writesMade(api)).toHaveLength(1);
+  });
+
+  it("does not write when the refresh run changes after the second evaluation", () => {
+    const decision = decide();
+    const inner = githubApi(writes);
+    const answers = [
+      [{ workflow_runs: [scheduledRun()] }],
+      [
+        {
+          workflow_runs: [
+            scheduledRun({ run_attempt: 2, status: "in_progress", conclusion: null }),
+          ],
+        },
+      ],
+    ];
+    let listed = 0;
+    const api = vi.fn((path: string, method?: unknown, fields?: Json) =>
+      path === RUNS_PATH ? answers[Math.min(listed++, 1)] : inner(path, method, fields),
+    );
+    expect(confirm(decision, api)).toEqual({
+      applied: false,
+      reason: "the latest production refresh changed after evaluation",
+    });
+    expect(listed).toBe(2);
+    expect(writesMade(api)).toEqual([]);
   });
 
   it("decides again and then updates a branch that is behind, with exactly one write", () => {
@@ -3165,13 +3376,16 @@ describe("refresh merge command", () => {
     ]);
     expect(run.calls.at(-1)?.method).toBe("PUT");
     for (const call of reads(run.calls)) expect(call.token).toBe("read-token");
-    // Every read of the evaluation is made again, then the pull request and main once more.
+    // Every read of the evaluation is made again, then the pull request, main and the
+    // latest refresh run once more.
     const evaluation = githubApi();
     evaluate({ ...scope, api: evaluation });
     expect(reads(run.calls).map((call) => call.path)).toEqual([
       ...evaluation.mock.calls.map(([path]) => path),
       PULL,
       `${repo}/git/ref/heads/main`,
+      WORKFLOW_PATH,
+      RUNS_PATH,
     ]);
   });
 
@@ -3616,6 +3830,7 @@ describe("refresh workflow hand-off to the controller", () => {
     "github.run_attempt": "2",
     "needs.refresh.outputs.exit": "0",
     "needs.refresh.outputs.unverified": "0",
+    "needs.refresh.outputs.changed_prices": "0",
   };
   const render = (values: Record<string, string>) =>
     template.replace(EXPRESSION, (_match, name: string) => {
@@ -3645,6 +3860,7 @@ describe("refresh workflow hand-off to the controller", () => {
       "Refresh-Run: ${{ github.run_id }}/${{ github.run_attempt }}",
       "Refresh-Exit: ${{ needs.refresh.outputs.exit }}",
       "Refresh-Unverified: ${{ needs.refresh.outputs.unverified }}",
+      "Refresh-Changed: ${{ needs.refresh.outputs.changed_prices }}",
     ]) {
       expect(lines).toContain(line);
     }
@@ -3653,6 +3869,7 @@ describe("refresh workflow hand-off to the controller", () => {
       runAttempt: 2,
       exit: 0,
       unverified: 0,
+      changed: 0,
     });
   });
 
@@ -3662,14 +3879,21 @@ describe("refresh workflow hand-off to the controller", () => {
       { "needs.refresh.outputs.exit": "", "needs.refresh.outputs.unverified": "" },
     ],
     ["the unconfirmed count is unknown", { "needs.refresh.outputs.unverified": "" }],
+    ["the changed count is unknown", { "needs.refresh.outputs.changed_prices": "" }],
   ])("writes trailers the controller refuses when %s", (_label, change) => {
     expect(deliveryStamp(render({ ...sample, ...change }))).toBeNull();
+  });
+
+  it("writes trailers the controller reads and refuses when the refresh changed prices", () => {
+    const stamp = deliveryStamp(render({ ...sample, "needs.refresh.outputs.changed_prices": "4" }));
+    expect(stamp).toMatchObject({ changed: 4 });
   });
 
   it("shows the unconfirmed count in the pull request body", () => {
     const body = String(open.with?.body);
     expect(body).toContain("${{ needs.refresh.outputs.unverified }}");
     expect(body).toContain('"no live data"');
+    expect(body).toContain("${{ needs.refresh.outputs.changed_prices }}");
   });
 
   it("passes the count from the refresh receipt out of the refresh job", () => {
@@ -3677,6 +3901,7 @@ describe("refresh workflow hand-off to the controller", () => {
     expect(refreshStep.env?.REFRESH_RECEIPT).toBe("${{ runner.temp }}/refresh-receipt.json");
     expect(refreshJob.outputs?.exit).toBe("${{ steps.refresh.outputs.exit }}");
     expect(refreshJob.outputs?.unverified).toBe("${{ steps.refresh.outputs.unverified }}");
+    expect(refreshJob.outputs?.changed_prices).toBe("${{ steps.refresh.outputs.changed_prices }}");
   });
 
   // Runs the refresh step with npx replaced by a stand-in that exits with the
@@ -3708,36 +3933,68 @@ describe("refresh workflow hand-off to the controller", () => {
     return { result, outputs };
   }
 
-  it.each<[string, string | null, number, string, string]>([
-    ["a clean refresh", '{"failures":0,"unverified":0,"unverified_skus":[]}', 0, "0", "0"],
+  it.each<[string, string | null, number, string, string, string]>([
+    [
+      "a clean refresh",
+      '{"failures":0,"unverified":0,"changed":0,"unverified_skus":[]}',
+      0,
+      "0",
+      "0",
+      "0",
+    ],
     [
       "prices kept without live data",
-      '{"failures":0,"unverified":3,"unverified_skus":["AWS EC2: t3.nano"]}',
+      '{"failures":0,"unverified":3,"changed":0,"unverified_skus":["AWS EC2: t3.nano"]}',
       0,
       "0",
       "3",
+      "0",
     ],
-    ["a partial refresh", '{"failures":1,"unverified":40,"unverified_skus":[]}', 1, "1", "40"],
-    ["a script that stopped before its receipt", null, 1, "1", ""],
-    ["a receipt that is not JSON", "not json", 0, "0", ""],
-    ["a negative count", '{"unverified":-1}', 0, "0", ""],
-    ["a fractional count", '{"unverified":1.5}', 0, "0", ""],
-    ["a count written as a string", '{"unverified":"0"}', 0, "0", ""],
-    ["a null count", '{"unverified":null}', 0, "0", ""],
-    ["no count", '{"failures":0}', 0, "0", ""],
-  ])("reports %s to the deliver job", (_label, receipt, code, exit, unverified) => {
+    [
+      "prices the refresh changed",
+      '{"failures":0,"unverified":0,"changed":12,"unverified_skus":[]}',
+      0,
+      "0",
+      "0",
+      "12",
+    ],
+    [
+      "a partial refresh",
+      '{"failures":1,"unverified":40,"changed":2,"unverified_skus":[]}',
+      1,
+      "1",
+      "40",
+      "2",
+    ],
+    ["a script that stopped before its receipt", null, 1, "1", "", ""],
+    ["a receipt that is not JSON", "not json", 0, "0", "", ""],
+    ["a negative count", '{"unverified":-1,"changed":-1}', 0, "0", "", ""],
+    ["a fractional count", '{"unverified":1.5,"changed":0.5}', 0, "0", "", ""],
+    ["a count written as a string", '{"unverified":"0","changed":"0"}', 0, "0", "", ""],
+    ["a null count", '{"unverified":null,"changed":null}', 0, "0", "", ""],
+    ["no count", '{"failures":0}', 0, "0", "", ""],
+    ["a receipt from before the changed count", '{"unverified":0}', 0, "0", "0", ""],
+    ["a changed count alone", '{"changed":0}', 0, "0", "", "0"],
+  ])("reports %s to the deliver job", (_label, receipt, code, exit, unverified, changed) => {
     const { result, outputs } = runRefreshStep(receipt, code);
     expect(result.status).toBe(0);
-    expect(outputs).toEqual({ exit, unverified });
+    expect(outputs).toEqual({ exit, unverified, changed_prices: changed });
     const stamp = deliveryStamp(
       render({
         ...sample,
         "needs.refresh.outputs.exit": exit,
         "needs.refresh.outputs.unverified": unverified,
+        "needs.refresh.outputs.changed_prices": changed,
       }),
     );
-    if (unverified === "") expect(stamp).toBeNull();
-    else expect(stamp).toMatchObject({ exit: Number(exit), unverified: Number(unverified) });
+    if (unverified === "" || changed === "") expect(stamp).toBeNull();
+    else {
+      expect(stamp).toMatchObject({
+        exit: Number(exit),
+        unverified: Number(unverified),
+        changed: Number(changed),
+      });
+    }
   });
 
   describe("failure issue", () => {
@@ -3754,13 +4011,15 @@ describe("refresh workflow hand-off to the controller", () => {
       both: "The pull request could not be opened either (deliver job: failure), so nothing from this run was delivered.",
     };
 
-    // gh is replaced by a stand-in that records the body it is asked to post.
+    // gh is replaced by a stand-in that records every call and the body it is
+    // asked to post.
     function fileIssue(env: Record<string, string>) {
       const { root, bin } = scratch("refresh-issue-");
       writeFileSync(
         join(bin, "gh"),
         [
           "#!/bin/bash",
+          'printf "%s\\n" "$*" >> "$CALLS_FILE"',
           'if [ "$1" = issue ] && { [ "$2" = create ] || [ "$2" = comment ]; }; then',
           "  while [ $# -gt 0 ]; do",
           '    if [ "$1" = --body ]; then printf %s "$2" > "$BODY_FILE"; fi',
@@ -3772,6 +4031,7 @@ describe("refresh workflow hand-off to the controller", () => {
         { mode: 0o755 },
       );
       const body = join(root, "body.md");
+      const calls = join(root, "calls.txt");
       const result = spawnSync(
         "bash",
         ["--noprofile", "--norc", "-eo", "pipefail", "-c", String(step.run)],
@@ -3780,13 +4040,20 @@ describe("refresh workflow hand-off to the controller", () => {
           env: {
             PATH: `${bin}:/usr/bin:/bin`,
             BODY_FILE: body,
+            CALLS_FILE: calls,
             RUN_URL: `https://github.com/${REPOSITORY}/actions/runs/${RUN_ID}`,
+            GITHUB_REF: "refs/heads/main",
+            DEFAULT_BRANCH: "main",
             ...env,
           },
           encoding: "utf8",
         },
       );
-      return { result, body: existsSync(body) ? readFileSync(body, "utf8") : "" };
+      return {
+        result,
+        body: existsSync(body) ? readFileSync(body, "utf8") : "",
+        calls: existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : [],
+      };
     }
 
     it("reads the results of both jobs", () => {
@@ -3794,7 +4061,38 @@ describe("refresh workflow hand-off to the controller", () => {
         REFRESH_EXIT: "${{ needs.refresh.outputs.exit }}",
         REFRESH_RESULT: "${{ needs.refresh.result }}",
         DELIVER_RESULT: "${{ needs.deliver.result }}",
+        DEFAULT_BRANCH: "${{ github.event.repository.default_branch }}",
       });
+    });
+
+    it.each([
+      ["a feature branch", "refs/heads/feature/pricing"],
+      ["a branch named like main in another case", "refs/heads/Main"],
+      ["a branch whose name ends in main", "refs/heads/not-main"],
+      ["a tag named main", "refs/tags/main"],
+      ["a pull request ref", "refs/pull/64/merge"],
+    ])("files nothing, and does not call gh, from %s", (_label, ref) => {
+      const failed = { REFRESH_RESULT: "failure", REFRESH_EXIT: "1", DELIVER_RESULT: "skipped" };
+      const { result, body, calls } = fileIssue({ ...failed, GITHUB_REF: ref });
+      expect(result.status).toBe(0);
+      expect(result.stdout.trim()).toBe(`Not the default branch (${ref}); no issue filed.`);
+      expect(calls).toEqual([]);
+      expect(body).toBe("");
+    });
+
+    it("files nothing when the default branch is unknown", () => {
+      const failed = { REFRESH_RESULT: "failure", REFRESH_EXIT: "1", DELIVER_RESULT: "skipped" };
+      const { result, calls } = fileIssue({ ...failed, DEFAULT_BRANCH: "" });
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([]);
+    });
+
+    it("labels and files an issue from the default branch", () => {
+      const failed = { REFRESH_RESULT: "failure", REFRESH_EXIT: "1", DELIVER_RESULT: "skipped" };
+      const { result, calls } = fileIssue(failed);
+      expect(result.status).toBe(0);
+      expect(calls[0]).toMatch(/^label create automation /);
+      expect(calls.some((call) => call.startsWith("issue "))).toBe(true);
     });
 
     it.each<[string, Record<string, string>, (keyof typeof messages)[], string]>([

@@ -17,19 +17,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
-- Merge the weekly pricing refresh pull request automatically when it holds
-  only the App's commit from the latest clean refresh, every price was
-  confirmed live, only verification fields in the three `metadata.json` files
-  changed and pull-request CI passed. Everything else still waits for the
-  owner. The job that installs dependencies and calls providers is now
-  read-only; a separate job that runs no project code opens the pull request.
+- Merge the weekly pricing refresh pull request automatically when it holds only
+  the App's commit from the latest clean refresh, every automatically refreshed
+  price was confirmed live (curated tables are kept as they are), only
+  verification fields in the three `metadata.json` files changed and
+  pull-request CI passed. Everything else still waits for the owner. The job
+  that installs dependencies and calls providers is now read-only; a separate
+  job that runs no project code opens the pull request.
 
 ### Fixed
 
 - Add a Refresh delivery health check that fails once the `bot/pricing-refresh`
   pull request has been open more than 8 days, naming it and whether its diff
-  holds a price table or only metadata files. Liveness had passed for seven weeks
-  while that pull request waited unmerged.
+  holds a price table or only metadata files. Liveness had passed for seven
+  weeks while that pull request waited unmerged.
 - Comment on the health issue when the failing set changes and every 7 days
   while red. Preview refresh dispatches no longer count as liveness.
 - Request the Azure GPU sizes `Standard_NC4as_T4_v3` and
@@ -39,6 +40,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   Both values were confirmed unchanged against the live API. The first refresh
   after this fix changes their source URLs in the Azure metadata, so its pull
   request waits for a manual merge.
+- Ask Azure again, at most twice and after a pause, for a VM size whose price
+  request failed, so a single throttled request no longer leaves the price
+  unconfirmed. A size Azure answers with no items is not asked again. A price is
+  confirmed only when Azure's items are filed under exactly the requested size
+  and give one Linux price; an answer for another size at the same price no
+  longer confirms it.
+- Fail the AWS refresh when the EC2 CSV has no Tenancy, TermType,
+  CapacityStatus or Product Family column, or the RDS CSV has no Database
+  Engine, Deployment Option or TermType column. A missing column used to widen
+  the price selection without any warning.
+- The EC2 capacity-status filter had never applied, because the refresh looked
+  for a `Capacity Status` column and AWS names it `CapacityStatus`. Prices
+  were unaffected. Both spellings are now read.
 
 ## [1.2.3] - 2026-10-08
 

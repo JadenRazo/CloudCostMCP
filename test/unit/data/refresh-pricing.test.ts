@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import compute from "../../../data/gcp-pricing/compute-engine.json" with { type: "json" };
+import disks from "../../../data/gcp-pricing/persistent-disk.json" with { type: "json" };
+import buckets from "../../../data/gcp-pricing/cloud-storage.json" with { type: "json" };
 import multipliers from "../../../data/region-price-multipliers.json" with { type: "json" };
 import { EC2_BASE_PRICES, RDS_BASE_PRICES } from "../../../src/pricing/aws/fallback-data.js";
 import { VM_BASE_PRICES } from "../../../src/pricing/azure/fallback-data.js";
@@ -21,25 +23,44 @@ vi.mock("../../../src/pricing/fetch-utils.js", () => ({ fetchWithRetry: mocks.fe
 
 vi.mock("../../../src/pricing/gcp/catalog.js", () => ({ generateCatalog: mocks.catalog }));
 
+type Table = Record<string, Record<string, number>>;
+type Section = Record<string, { cost: Record<string, Record<string, number>> }>;
+
+// The source names the refresh reads each bundled disk and storage class from.
+const DISK_SOURCE: Record<string, string> = {
+  "pd-standard": "hdd",
+  "pd-ssd": "ssd",
+  "pd-balanced": "balanced",
+  "pd-extreme": "extreme",
+};
+const BUCKET_SOURCE: Record<string, string> = {
+  STANDARD: "standard",
+  NEARLINE: "nearline",
+  COLDLINE: "coldline",
+  ARCHIVE: "archiv",
+};
+
+// A source section that gives back exactly the bundled prices, so that a run
+// against it changes nothing.
+function mirror(table: Table, field: "hour" | "month", names: Record<string, string> = {}) {
+  const section: Section = {};
+  for (const [region, row] of Object.entries(table)) {
+    for (const [name, price] of Object.entries(row)) {
+      const key = names[name] ?? name;
+      (section[key] ??= { cost: {} }).cost[region] = { [field]: price };
+    }
+  }
+  return section;
+}
+
 const gcp = {
   about: {
     generated: "2026-10-01T12:00:00.000Z",
     timestamp: Date.parse("2026-10-01T12:00:00Z") / 1000,
   },
   compute: {
-    instance: Object.fromEntries(
-      Object.keys(compute["us-central1"]).map((sku) => [
-        sku,
-        {
-          cost: Object.fromEntries(
-            Object.keys(multipliers.gcp).map((region) => [region, { hour: 1 }]),
-          ),
-        },
-      ]),
-    ),
-    storage: Object.fromEntries(
-      ["hdd", "ssd", "balanced", "extreme"].map((sku) => [sku, { cost: {} }]),
-    ),
+    instance: mirror(compute, "hour"),
+    storage: mirror(disks, "month", DISK_SOURCE),
   },
   catalog: {
     generator: "CloudCostMCP/gcp-catalog@1",
@@ -53,19 +74,9 @@ const gcp = {
     ],
   },
   storage: {
-    bucket: Object.fromEntries(
-      ["standard", "nearline", "coldline", "archiv"].map((sku) => [sku, { cost: {} }]),
-    ),
+    bucket: mirror(buckets, "month", BUCKET_SOURCE),
   },
 };
-
-// Populate the same 37 regional sections without writing any repository files.
-const regions = Object.keys(multipliers.gcp);
-for (const section of [gcp.compute.storage, gcp.storage.bucket]) {
-  for (const entry of Object.values(section)) {
-    entry.cost = Object.fromEntries(regions.map((region) => [region, { month: 0.1 }]));
-  }
-}
 
 // Every bundled Azure size under the exact armSkuName the Retail Prices API
 // files it under. The API compares that name case-sensitively and answers a
@@ -135,6 +146,47 @@ function previousArmSku(key: string): string {
 }
 
 const GPU_SIZES = ["standard_nc4as_t4_v3", "standard_nc8as_t4_v3"];
+const SIZE_FOR_NAME = Object.fromEntries(
+  Object.entries(ARM_SKU_NAMES).map(([key, name]) => [name, key]),
+);
+const AZURE_NAMES = Object.values(ARM_SKU_NAMES);
+
+// The exact body Azure returns for a size it does not know, which includes a
+// known size named in the wrong case.
+const AZURE_EMPTY =
+  '{"BillingCurrency":"USD","CustomerEntityId":"Default","CustomerEntityType":"Retail","Items":[],"NextPageLink":null,"Count":0}';
+const azureBody = (items: unknown[]) =>
+  JSON.stringify({
+    BillingCurrency: "USD",
+    CustomerEntityId: "Default",
+    CustomerEntityType: "Retail",
+    Items: items,
+    NextPageLink: null,
+    Count: items.length,
+  });
+
+// One Linux consumption item, filed under the size it prices.
+function azureItem(name: string, unitPrice: number, change: Record<string, unknown> = {}) {
+  const meter = name.replace(/^Standard_/, "").replaceAll("_", " ");
+  return {
+    armSkuName: name,
+    retailPrice: unitPrice,
+    unitPrice,
+    productName: "Virtual Machines Series",
+    skuName: meter,
+    meterName: meter,
+    serviceName: "Virtual Machines",
+    effectiveStartDate: "2023-01-01T00:00:00Z",
+    ...change,
+  };
+}
+
+const armSkuName = (url: string) => /armSkuName eq '([^']*)'/.exec(decodeURIComponent(url))?.[1];
+const azureRequests = () =>
+  mocks.fetch.mock.calls
+    .map(([url]) => String(url))
+    .filter((url) => url.startsWith("https://prices.azure.com/"))
+    .map(armSkuName);
 
 describe("Azure size names", () => {
   it("covers every bundled size", () => {
@@ -172,24 +224,158 @@ describe("Azure size names", () => {
   });
 });
 
-function awsCsv(rds = false): string {
-  const prices = rds ? RDS_BASE_PRICES : EC2_BASE_PRICES;
+// Columns of the AWS bulk CSVs, in the files' order: every column the refresh
+// reads under its real name, and a few of the others around them.
+const EC2_COLUMNS = [
+  "SKU",
+  "TermType",
+  "PricePerUnit",
+  "Currency",
+  "Product Family",
+  "Location",
+  "Instance Type",
+  "Tenancy",
+  "Operating System",
+  "CapacityStatus",
+  "License Model",
+  "Pre Installed S/W",
+];
+const RDS_COLUMNS = [
+  "SKU",
+  "TermType",
+  "PricePerUnit",
+  "Currency",
+  "Product Family",
+  "Location",
+  "Instance Type",
+  "Database Engine",
+  "Database Edition",
+  "License Model",
+  "Deployment Option",
+];
+type Row = Record<string, string>;
+const EC2_ROW: Row = {
+  TermType: "OnDemand",
+  Currency: "USD",
+  "Product Family": "Compute Instance",
+  Location: "US East (N. Virginia)",
+  Tenancy: "Shared",
+  "Operating System": "Linux",
+  CapacityStatus: "Used",
+  "License Model": "No License required",
+  "Pre Installed S/W": "NA",
+};
+const RDS_ROW: Row = {
+  TermType: "OnDemand",
+  Currency: "USD",
+  "Product Family": "Database Instance",
+  Location: "US East (N. Virginia)",
+  "Database Engine": "PostgreSQL",
+  "Database Edition": "",
+  "License Model": "No license required",
+  "Deployment Option": "Single-AZ",
+};
+const [EC2_SKU] = Object.keys(EC2_BASE_PRICES);
+const [RDS_SKU] = Object.keys(RDS_BASE_PRICES);
+
+// AWS writes prices with ten decimal places.
+const perUnit = (price: number) => price.toFixed(10);
+const ec2Row = (type: string, price: number, change: Row = {}): Row => ({
+  ...EC2_ROW,
+  "Instance Type": type,
+  PricePerUnit: perUnit(price),
+  ...change,
+});
+const rdsRow = (type: string, price: number, change: Row = {}): Row => ({
+  ...RDS_ROW,
+  "Instance Type": type,
+  PricePerUnit: perUnit(price),
+  ...change,
+});
+const ec2Rows = (prices: Record<string, number> = {}) =>
+  Object.entries({ ...EC2_BASE_PRICES, ...prices }).map(([type, price]) => ec2Row(type, price));
+const rdsRows = (prices: Record<string, number> = {}) =>
+  Object.entries({ ...RDS_BASE_PRICES, ...prices }).map(([type, price]) => rdsRow(type, price));
+
+interface CsvShape {
+  // Header names to write in place of the real ones.
+  rename?: Record<string, string>;
+  // Columns left out of the header and every row.
+  drop?: string[];
+}
+
+// A bulk CSV as AWS publishes it: a preamble, then a header and one row per
+// price, every field quoted.
+function bulkCsv(columns: string[], rows: Row[], shape: CsvShape = {}): string {
+  const kept = columns.filter((column) => !shape.drop?.includes(column));
+  const line = (values: string[]) => values.map((value) => `"${value}"`).join(",");
   return (
-    '"Publication Date","2026-09-30T00:00:00Z"\n' +
-    "SKU,Instance Type,Operating System,Tenancy,TermType,Capacity Status,Product Family,PricePerUnit,Database Engine,Deployment Option\n" +
-    Object.entries(prices)
-      .map(
-        ([sku, price]) =>
-          `sku,${sku},Linux,Shared,OnDemand,Used,Compute Instance,${price},PostgreSQL,Single-AZ\n`,
-      )
-      .join("")
+    [
+      line(["FormatVersion", "v1.0"]),
+      line(["Publication Date", "2026-09-30T00:00:00Z"]),
+      line(kept.map((column) => shape.rename?.[column] ?? column)),
+      ...rows.map((row, i) =>
+        line(kept.map((column) => (column === "SKU" ? `SKU${i}` : (row[column] ?? "")))),
+      ),
+    ].join("\n") + "\n"
   );
+}
+const ec2Csv = (rows = ec2Rows(), shape: CsvShape = {}) => bulkCsv(EC2_COLUMNS, rows, shape);
+const rdsCsv = (rows = rdsRows(), shape: CsvShape = {}) => bulkCsv(RDS_COLUMNS, rows, shape);
+
+// Serve these CSVs in place of the default ones.
+function awsServes(csv: { ec2?: string; rds?: string }) {
+  const original = mocks.fetch.getMockImplementation()!;
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (csv.ec2 !== undefined && url.includes("AmazonEC2")) return new Response(csv.ec2);
+    if (csv.rds !== undefined && url.includes("AmazonRDS")) return new Response(csv.rds);
+    return original(url);
+  });
+}
+
+// Answer Azure requests through answer(name, attempt), where attempt counts
+// the requests for that name from 1; undefined falls back to the default.
+function azureAnswers(
+  answer: (name: string, attempt: number) => Response | Promise<Response> | undefined,
+) {
+  const original = mocks.fetch.getMockImplementation()!;
+  const attempts = new Map<string, number>();
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (!url.startsWith("https://prices.azure.com/")) return original(url);
+    const name = armSkuName(url) ?? "";
+    const attempt = (attempts.get(name) ?? 0) + 1;
+    attempts.set(name, attempt);
+    return (await answer(name, attempt)) ?? original(url);
+  });
 }
 
 function writesFor(provider: string): Record<string, unknown>[] {
   return mocks.write.mock.calls
     .filter(([path]) => String(path).endsWith(`data/${provider}-pricing/metadata.json`))
     .map(([, body]) => JSON.parse(body));
+}
+
+// What the refresh wrote to a file whose path ends in this suffix.
+const written = (suffix: string) =>
+  mocks.write.mock.calls
+    .filter(([path]) => String(path).endsWith(suffix))
+    .map(([, body]) => String(body));
+const logged = () => vi.mocked(console.log).mock.calls.map(([line]) => String(line));
+
+// The refresh workflow reads this receipt to tell the merge controller how many
+// prices the refresh kept without the provider confirming them, and how many
+// it added or changed.
+const RECEIPT = "/virtual/refresh-receipt.json";
+const receipts = () =>
+  mocks.write.mock.calls.filter(([path]) => path === RECEIPT).map(([, body]) => JSON.parse(body));
+const CLEAN = { failures: 0, unverified: 0, changed: 0, unverified_skus: [] };
+function writeReceipt() {
+  beforeEach(() => {
+    process.env.REFRESH_RECEIPT = RECEIPT;
+  });
+  afterEach(() => {
+    delete process.env.REFRESH_RECEIPT;
+  });
 }
 
 async function run() {
@@ -215,21 +401,14 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   process.exitCode = 0;
+  // Every source answers with the bundled prices, so a clean run changes nothing.
   mocks.fetch.mockImplementation(async (url: string) => {
-    if (url.includes("amazonaws.com")) return new Response(awsCsv(url.includes("AmazonRDS")));
-    return new Response(
-      JSON.stringify({
-        Items: [
-          {
-            unitPrice: 0.1,
-            productName: "Virtual Machines",
-            skuName: "Linux",
-            meterName: "Linux",
-            effectiveStartDate: "2023-01-01T00:00:00Z",
-          },
-        ],
-      }),
-    );
+    if (url.includes("amazonaws.com")) {
+      return new Response(url.includes("AmazonRDS") ? rdsCsv() : ec2Csv());
+    }
+    const name = armSkuName(url) ?? "";
+    const key = SIZE_FOR_NAME[name];
+    return new Response(azureBody(key ? [azureItem(name, VM_BASE_PRICES[key])] : []));
   });
 });
 afterEach(() => {
@@ -285,7 +464,7 @@ describe("pricing refresh certification", () => {
           new ReadableStream({
             pull(controller) {
               if (!sent) {
-                controller.enqueue(new TextEncoder().encode(awsCsv()));
+                controller.enqueue(new TextEncoder().encode(ec2Csv()));
                 sent = true;
               } else controller.error(new Error("upstream disconnected after rows"));
             },
@@ -336,19 +515,8 @@ describe("pricing refresh certification", () => {
   });
 });
 
-// The refresh workflow reads this receipt to tell the merge controller how many
-// prices the refresh kept without the provider confirming them.
 describe("refresh receipt", () => {
-  const RECEIPT = "/virtual/refresh-receipt.json";
-  const receipts = () =>
-    mocks.write.mock.calls.filter(([path]) => path === RECEIPT).map(([, body]) => JSON.parse(body));
-
-  beforeEach(() => {
-    process.env.REFRESH_RECEIPT = RECEIPT;
-  });
-  afterEach(() => {
-    delete process.env.REFRESH_RECEIPT;
-  });
+  writeReceipt();
 
   it("writes no receipt unless asked to", async () => {
     delete process.env.REFRESH_RECEIPT;
@@ -356,9 +524,9 @@ describe("refresh receipt", () => {
     expect(receipts()).toEqual([]);
   });
 
-  it("reports a clean refresh as no failures and no unconfirmed prices", async () => {
+  it("reports a clean refresh as no failures, no unconfirmed prices and no changed prices", async () => {
     await run();
-    expect(receipts()).toEqual([{ failures: 0, unverified: 0, unverified_skus: [] }]);
+    expect(receipts()).toEqual([CLEAN]);
     expect(process.exitCode).toBe(0);
   });
 
@@ -367,9 +535,9 @@ describe("refresh receipt", () => {
     const original = mocks.fetch.getMockImplementation()!;
     mocks.fetch.mockImplementation(async (url: string) => {
       if (!url.includes("AmazonEC2")) return original(url);
-      const rows = awsCsv()
+      const rows = ec2Csv()
         .split("\n")
-        .filter((row) => !missing.some((sku) => row.includes(`,${sku},`)));
+        .filter((row) => !missing.some((sku) => row.includes(`"${sku}"`)));
       return new Response(rows.join("\n"));
     });
     await run();
@@ -377,6 +545,7 @@ describe("refresh receipt", () => {
       {
         failures: 0,
         unverified: 2,
+        changed: 0,
         unverified_skus: missing.map((sku) => `AWS EC2: ${sku}`),
       },
     ]);
@@ -385,17 +554,6 @@ describe("refresh receipt", () => {
     expect(process.exitCode).toBe(0);
     expect(writesFor("aws")).toHaveLength(1);
   });
-
-  // The exact body Azure returns for a size it does not know, which includes a
-  // known size named in the wrong case.
-  const AZURE_EMPTY =
-    '{"BillingCurrency":"USD","CustomerEntityId":"Default","CustomerEntityType":"Retail","Items":[],"NextPageLink":null,"Count":0}';
-  const armSkuName = (url: string) => /armSkuName eq '([^']*)'/.exec(decodeURIComponent(url))?.[1];
-  const azureRequests = () =>
-    mocks.fetch.mock.calls
-      .map(([url]) => String(url))
-      .filter((url) => url.startsWith("https://prices.azure.com/"))
-      .map(armSkuName);
 
   // A stand-in for the Retail Prices API that, like the real one, answers only
   // the names it was given, compared case-sensitively.
@@ -411,7 +569,7 @@ describe("refresh receipt", () => {
     azureKnows(Object.values(ARM_SKU_NAMES));
     await run();
     expect(azureRequests()).toEqual(Object.values(ARM_SKU_NAMES));
-    expect(receipts()).toEqual([{ failures: 0, unverified: 0, unverified_skus: [] }]);
+    expect(receipts()).toEqual([CLEAN]);
     const emptySha = createHash("sha256").update(AZURE_EMPTY).digest("hex");
     const sources = writesFor("azure")[0].sources as { url: string; sha256: string }[];
     expect(sources).toHaveLength(Object.keys(VM_BASE_PRICES).length);
@@ -427,6 +585,7 @@ describe("refresh receipt", () => {
       {
         failures: 0,
         unverified: 2,
+        changed: 0,
         unverified_skus: GPU_SIZES.map((key) => `Azure VMs: ${key}`),
       },
     ]);
@@ -463,5 +622,367 @@ describe("refresh receipt", () => {
     const [receipt] = receipts();
     expect(receipt.failures).toBeGreaterThan(0);
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("changed-price count", () => {
+  writeReceipt();
+
+  const changedGcp = (edit: (doc: typeof gcp) => void) => {
+    const doc = structuredClone(gcp);
+    edit(doc);
+    mocks.catalog.mockResolvedValue(doc);
+  };
+
+  it("mirrors every bundled GCP region the refresh asks for", () => {
+    const regions = Object.keys(multipliers.gcp).sort();
+    expect(Object.keys(compute).sort()).toEqual(regions);
+    expect(Object.keys(gcp.compute.storage.ssd.cost).sort()).toEqual(regions);
+    expect(Object.keys(gcp.storage.bucket.archiv.cost).sort()).toEqual(regions);
+  });
+
+  it("is zero, and says so, when every source gives back the bundled prices", async () => {
+    await run();
+    expect(receipts()).toEqual([CLEAN]);
+    expect(logged()).toContain("Prices added or changed: 0");
+    expect(writesFor("aws")).toHaveLength(1);
+    expect(writesFor("azure")).toHaveLength(1);
+    expect(writesFor("gcp")).toHaveLength(1);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("counts an EC2 price AWS changed", async () => {
+    const price = EC2_BASE_PRICES[EC2_SKU] + 0.001;
+    awsServes({ ec2: ec2Csv(ec2Rows({ [EC2_SKU]: price })) });
+    await run();
+    expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
+    expect(logged()).toContain("Prices added or changed: 1");
+    const [source] = written("src/pricing/aws/fallback-data.ts");
+    expect(source).toContain(`  ${JSON.stringify(EC2_SKU)}: ${Math.round(price * 10000) / 10000},`);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("counts an RDS price AWS changed", async () => {
+    awsServes({ rds: rdsCsv(rdsRows({ [RDS_SKU]: RDS_BASE_PRICES[RDS_SKU] * 2 })) });
+    await run();
+    expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
+  });
+
+  it("does not count a difference that rounding to four places removes", async () => {
+    awsServes({ ec2: ec2Csv(ec2Rows({ [EC2_SKU]: EC2_BASE_PRICES[EC2_SKU] + 0.00004 })) });
+    await run();
+    expect(receipts()).toEqual([CLEAN]);
+  });
+
+  it("counts an Azure price that changed", async () => {
+    azureAnswers((name) =>
+      name === "Standard_D2s_v5"
+        ? new Response(azureBody([azureItem(name, VM_BASE_PRICES.standard_d2s_v5 + 0.01)]))
+        : undefined,
+    );
+    await run();
+    expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
+    const [source] = written("src/pricing/azure/fallback-data.ts");
+    expect(source).toContain(`  standard_d2s_v5: ${VM_BASE_PRICES.standard_d2s_v5 + 0.01},`);
+  });
+
+  it.each<[string, (doc: typeof gcp) => void]>([
+    [
+      "a compute price",
+      (doc) => (doc.compute.instance["e2-standard-2"].cost["us-central1"].hour += 0.01),
+    ],
+    ["a disk price", (doc) => (doc.compute.storage.ssd.cost["us-central1"].month += 0.01)],
+    ["a storage price", (doc) => (doc.storage.bucket.nearline.cost["us-central1"].month += 0.001)],
+  ])("counts %s GCP changed", async (_label, edit) => {
+    changedGcp(edit);
+    await run();
+    expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
+    expect(writesFor("gcp")).toHaveLength(1);
+  });
+
+  it("counts a GCP price the bundled table did not have", async () => {
+    expect(compute["northamerica-northeast2"]).not.toHaveProperty("a2-highgpu-1g");
+    changedGcp((doc) => {
+      doc.compute.instance["a2-highgpu-1g"].cost["northamerica-northeast2"] = { hour: 4.2 };
+    });
+    await run();
+    expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
+    const [table] = written("data/gcp-pricing/compute-engine.json");
+    expect(JSON.parse(table)["northamerica-northeast2"]["a2-highgpu-1g"]).toBe(4.2);
+  });
+
+  it("adds up the changes of every provider", async () => {
+    awsServes({ ec2: ec2Csv(ec2Rows({ [EC2_SKU]: EC2_BASE_PRICES[EC2_SKU] + 0.001 })) });
+    azureAnswers((name) =>
+      name === "Standard_B1s"
+        ? new Response(azureBody([azureItem(name, VM_BASE_PRICES.standard_b1s + 0.001)]))
+        : undefined,
+    );
+    changedGcp((doc) => (doc.compute.instance["e2-micro"].cost["europe-west1"].hour += 0.001));
+    await run();
+    expect(receipts()).toEqual([{ ...CLEAN, changed: 3 }]);
+    expect(logged()).toContain("Prices added or changed: 3");
+  });
+});
+
+describe("Azure requests that fail", () => {
+  writeReceipt();
+  const NAME = "Standard_D2s_v5";
+  const KEY = "standard_d2s_v5";
+  const timesAsked = (name: string) => azureRequests().filter((asked) => asked === name).length;
+
+  it.each<[string, () => Response | Promise<Response>]>([
+    ["an HTTP 429", () => new Response("Too Many Requests", { status: 429 })],
+    ["an HTTP 503", () => new Response("Service Unavailable", { status: 503 })],
+    [
+      "a request that timed out",
+      () => Promise.reject(new DOMException("The operation timed out.", "TimeoutError")),
+    ],
+    ["a body that is not JSON", () => new Response("<html>busy</html>")],
+    [
+      "an answer that would need a second page",
+      () => new Response(JSON.stringify({ Items: [], NextPageLink: "https://example.test/2" })),
+    ],
+  ])("confirms a size whose first request failed with %s", async (_label, fail) => {
+    azureAnswers((name, attempt) => (name === NAME && attempt === 1 ? fail() : undefined));
+    await run();
+    expect(timesAsked(NAME)).toBe(2);
+    // Every size once, then the one that failed.
+    expect(azureRequests()).toEqual([...AZURE_NAMES, NAME]);
+    expect(receipts()).toEqual([CLEAN]);
+    const sources = writesFor("azure")[0].sources as { url: string }[];
+    expect(sources.filter((source) => armSkuName(source.url) === NAME)).toHaveLength(1);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("keeps a size whose every request failed, after exactly three requests", async () => {
+    azureAnswers((name) => (name === NAME ? new Response("", { status: 429 }) : undefined));
+    await run();
+    expect(timesAsked(NAME)).toBe(3);
+    expect(azureRequests()).toEqual([...AZURE_NAMES, NAME, NAME]);
+    expect(receipts()).toEqual([
+      { ...CLEAN, unverified: 1, unverified_skus: [`Azure VMs: ${KEY}`] },
+    ]);
+    expect(
+      logged().filter((line) => line === "  1 Azure request(s) failed; asking again after a pause"),
+    ).toHaveLength(2);
+    const sources = writesFor("azure")[0].sources as { url: string }[];
+    expect(sources).toHaveLength(AZURE_NAMES.length - 1);
+    expect(sources.map((source) => armSkuName(source.url))).not.toContain(NAME);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("asks again, round by round, only for the sizes still failing", async () => {
+    const [once, twice, always] = ["Standard_B1s", "Standard_E2s_v5", "Standard_F2s_v2"];
+    const failures: Record<string, number> = { [once]: 1, [twice]: 2, [always]: Infinity };
+    azureAnswers((name, attempt) =>
+      attempt <= (failures[name] ?? 0) ? new Response("", { status: 429 }) : undefined,
+    );
+    await run();
+    expect(azureRequests()).toEqual([...AZURE_NAMES, once, twice, always, twice, always]);
+    expect(receipts()).toEqual([
+      { ...CLEAN, unverified: 1, unverified_skus: [`Azure VMs: ${SIZE_FOR_NAME[always]}`] },
+    ]);
+  });
+
+  it("does not ask again for a size Azure answered with no items", async () => {
+    expect(azureBody([])).toBe(AZURE_EMPTY);
+    azureAnswers((name) => (name === NAME ? new Response(AZURE_EMPTY) : undefined));
+    await run();
+    expect(timesAsked(NAME)).toBe(1);
+    expect(azureRequests()).toEqual(AZURE_NAMES);
+    expect(receipts()).toEqual([
+      { ...CLEAN, unverified: 1, unverified_skus: [`Azure VMs: ${KEY}`] },
+    ]);
+  });
+
+  it("fails the provider after three requests for each size when Azure stays unreachable", async () => {
+    azureAnswers(() => Promise.reject(new Error("unavailable")));
+    await run();
+    expect(azureRequests()).toEqual([...AZURE_NAMES, ...AZURE_NAMES, ...AZURE_NAMES]);
+    expect(receipts()[0]).toMatchObject({ failures: 1, unverified: AZURE_NAMES.length });
+    expect(writesFor("azure")).toHaveLength(0);
+    expect(written("src/pricing/azure/fallback-data.ts")).toEqual([]);
+    expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("Azure answer selection", () => {
+  writeReceipt();
+  const NAME = "Standard_D2s_v5";
+  const KEY = "standard_d2s_v5";
+  const PRICE = VM_BASE_PRICES[KEY];
+  const UNCONFIRMED = { ...CLEAN, unverified: 1, unverified_skus: [`Azure VMs: ${KEY}`] };
+
+  function answerWith(items: unknown[]) {
+    azureAnswers((name) => (name === NAME ? new Response(azureBody(items)) : undefined));
+  }
+
+  it("has two sizes at the same price, which a loose check would let confirm each other", () => {
+    expect(VM_BASE_PRICES.standard_d2s_v4).toBe(PRICE);
+  });
+
+  it.each<[string, unknown[]]>([
+    ["items for another size at the same price", [azureItem("Standard_D2s_v4", PRICE)]],
+    ["an item that names no size", [azureItem(NAME, PRICE, { armSkuName: undefined })]],
+    ["the size named in another case", [azureItem("standard_d2s_v5", PRICE)]],
+    [
+      "two different Linux prices for the size",
+      [azureItem(NAME, PRICE), azureItem(NAME, PRICE + 0.01, { meterName: "D2s v5 Dev" })],
+    ],
+    [
+      "only Windows, Spot and low-priority items",
+      [
+        azureItem(NAME, 0.188, { productName: "Virtual Machines Dsv5 Series Windows" }),
+        azureItem(NAME, 0.02, { meterName: "D2s v5 Spot" }),
+        azureItem(NAME, 0.019, { meterName: "D2s v5 Low Priority" }),
+      ],
+    ],
+    ["an item priced at zero", [azureItem(NAME, 0)]],
+  ])("keeps the bundled price, unconfirmed, for %s", async (_label, items) => {
+    answerWith(items);
+    await run();
+    expect(receipts()).toEqual([UNCONFIRMED]);
+    // An answer is not a failed request, so it is not asked for again.
+    expect(azureRequests().filter((name) => name === NAME)).toHaveLength(1);
+    const [source] = written("src/pricing/azure/fallback-data.ts");
+    expect(source).toContain(`  ${KEY}: ${PRICE},`);
+  });
+
+  it("says when Azure gave more than one price for a size", async () => {
+    answerWith([azureItem(NAME, PRICE), azureItem(NAME, PRICE + 0.01)]);
+    await run();
+    expect(logged()).toContain(`  ${NAME}: 2 different Linux prices returned; not confirmed`);
+  });
+
+  it.each<[string, unknown[]]>([
+    ["the same price twice", [azureItem(NAME, PRICE), azureItem(NAME, PRICE)]],
+    [
+      "two prices that round to the same four places",
+      [azureItem(NAME, PRICE), azureItem(NAME, PRICE + 0.00001)],
+    ],
+    [
+      "the Linux price beside Windows, Spot and low-priority items",
+      [
+        azureItem(NAME, 0.188, { skuName: "D2s v5 Windows" }),
+        azureItem(NAME, PRICE),
+        azureItem(NAME, 0.02, { meterName: "D2s v5 Spot" }),
+        azureItem(NAME, 0.019, { meterName: "D2s v5 Low Priority" }),
+      ],
+    ],
+    [
+      "the size's price beside another size's",
+      [azureItem("Standard_D2s_v4", 0.5), azureItem(NAME, PRICE)],
+    ],
+  ])("confirms the price given as %s", async (_label, items) => {
+    answerWith(items);
+    await run();
+    expect(receipts()).toEqual([CLEAN]);
+  });
+});
+
+describe("AWS bulk CSV columns", () => {
+  writeReceipt();
+
+  function expectAwsFailed() {
+    expect(process.exitCode).toBe(1);
+    expect(receipts()[0].failures).toBe(1);
+    expect(writesFor("aws")).toHaveLength(0);
+    expect(written("src/pricing/aws/fallback-data.ts")).toEqual([]);
+    // The other providers still refresh.
+    expect(writesFor("azure")).toHaveLength(1);
+    expect(writesFor("gcp")).toHaveLength(1);
+  }
+
+  it("uses the column names of the real files", () => {
+    expect(EC2_COLUMNS).toContain("CapacityStatus");
+    expect(EC2_COLUMNS).not.toContain("Capacity Status");
+    expect(ec2Csv().split("\n")[2]).toMatch(/^"SKU","TermType","PricePerUnit",/);
+  });
+
+  it.each(["Tenancy", "TermType", "CapacityStatus", "Product Family"])(
+    "fails the provider when the EC2 file has no %s column",
+    async (column) => {
+      awsServes({ ec2: ec2Csv(undefined, { drop: [column] }) });
+      await run();
+      expectAwsFailed();
+      expect(logged()).toContain(
+        "  WARNING: AWS EC2 CSV stream failed: AWS EC2 CSV is missing a column the price selection needs",
+      );
+    },
+  );
+
+  it.each(["Database Engine", "Deployment Option", "TermType"])(
+    "fails the provider when the RDS file has no %s column",
+    async (column) => {
+      awsServes({ rds: rdsCsv(undefined, { drop: [column] }) });
+      await run();
+      expectAwsFailed();
+      expect(logged()).toContain(
+        "  WARNING: AWS RDS CSV stream failed: AWS RDS CSV is missing a column the price selection needs",
+      );
+    },
+  );
+
+  it.each<[string, { ec2?: string; rds?: string }]>([
+    ["no Instance Type column in EC2", { ec2: ec2Csv(undefined, { drop: ["Instance Type"] }) }],
+    ["no Operating System column", { ec2: ec2Csv(undefined, { drop: ["Operating System"] }) }],
+    ["no PricePerUnit column in EC2", { ec2: ec2Csv(undefined, { drop: ["PricePerUnit"] }) }],
+    ["no Instance Type column in RDS", { rds: rdsCsv(undefined, { drop: ["Instance Type"] }) }],
+    ["no PricePerUnit column in RDS", { rds: rdsCsv(undefined, { drop: ["PricePerUnit"] }) }],
+  ])("fails the provider with %s", async (_label, csv) => {
+    awsServes(csv);
+    await run();
+    expectAwsFailed();
+  });
+
+  describe("capacity status", () => {
+    // AWS lists capacity reservations beside the on-demand price, sometimes
+    // cheaper. Only the "Used" row is the price of the instance.
+    const reserved = () => [
+      ...ec2Rows(),
+      ec2Row(EC2_SKU, EC2_BASE_PRICES[EC2_SKU] / 2, {
+        CapacityStatus: "UnusedCapacityReservation",
+      }),
+      ec2Row(EC2_SKU, EC2_BASE_PRICES[EC2_SKU] / 4, {
+        CapacityStatus: "AllocatedCapacityReservation",
+      }),
+    ];
+    const bundledLine = `  ${JSON.stringify(EC2_SKU)}: ${EC2_BASE_PRICES[EC2_SKU]},`;
+
+    it("reads CapacityStatus and ignores cheaper capacity-reservation rows", async () => {
+      awsServes({ ec2: ec2Csv(reserved()) });
+      await run();
+      expect(receipts()).toEqual([CLEAN]);
+      expect(written("src/pricing/aws/fallback-data.ts")[0]).toContain(bundledLine);
+      expect(process.exitCode).toBe(0);
+    });
+
+    it("still reads the older spelling, Capacity Status", async () => {
+      const csv = ec2Csv(reserved(), { rename: { CapacityStatus: "Capacity Status" } });
+      expect(csv).toContain('"Capacity Status"');
+      awsServes({ ec2: csv });
+      await run();
+      expect(receipts()).toEqual([CLEAN]);
+      expect(written("src/pricing/aws/fallback-data.ts")[0]).toContain(bundledLine);
+    });
+
+    it("still takes the cheapest of the rows that are in use", async () => {
+      const cheaper = ec2Row(EC2_SKU, EC2_BASE_PRICES[EC2_SKU] / 2, {
+        "Pre Installed S/W": "SQL Std",
+      });
+      awsServes({ ec2: ec2Csv([...reserved(), cheaper]) });
+      await run();
+      expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
+    });
+
+    it.each<[string, CsvShape]>([
+      ["neither spelling is present", { drop: ["CapacityStatus"] }],
+      ["the column has another name", { rename: { CapacityStatus: "Capacity_Status" } }],
+    ])("fails the provider when %s", async (_label, shape) => {
+      awsServes({ ec2: ec2Csv(reserved(), shape) });
+      await run();
+      expectAwsFailed();
+    });
   });
 });

@@ -617,7 +617,12 @@ async function fetchAwsEc2Prices(region: string): Promise<Map<string, number>> {
               else if (n === "Operating System") colOS = h;
               else if (n === "Tenancy") colTenancy = h;
               else if (n === "TermType") colTermType = h;
-              else if (n === "Capacity Status") colCapacityStatus = h;
+              // The column is "CapacityStatus". This looked for "Capacity
+              // Status" and never found it, so until December 2026 the "Used"
+              // filter below did not run and capacity-reservation rows were
+              // candidates too. The prices came out right only because those
+              // rows cost the same or nothing. Both spellings are accepted.
+              else if (n === "CapacityStatus" || n === "Capacity Status") colCapacityStatus = h;
               else if (n === "Product Family") colProductFamily = h;
               else if (n === "PricePerUnit" || n === "Price Per Unit") colPrice = h;
             }
@@ -1044,7 +1049,9 @@ async function refreshAzureFallback(): Promise<void> {
       continue;
     }
     const rounded = roundPrice(linux[0].unitPrice);
-    const receipt = sourceReceipts.get(`${AZURE_API}?$filter=${encodeURIComponent(vmFilter(armSku))}`);
+    const receipt = sourceReceipts.get(
+      `${AZURE_API}?$filter=${encodeURIComponent(vmFilter(armSku))}`,
+    );
     if (receipt) receipt.source_vintage = linux[0].effectiveStartDate;
     nextVm[key] = rounded;
     if (Math.abs(rounded - oldPrice) > 1e-6) {
