@@ -15,14 +15,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   matching override floors so a regenerated lockfile cannot resolve back into
   a vulnerable range. Updated dev tooling also clears a high vite advisory.
 
+### Changed
+
+- Merge the weekly pricing refresh pull request automatically when it holds only
+  the App's commit from the latest clean refresh, every automatically refreshed
+  price was confirmed live (curated tables are kept as they are), only
+  verification fields in the three `metadata.json` files changed and
+  pull-request CI passed. Everything else still waits for the owner. The job
+  that installs dependencies and calls providers is now read-only; a separate
+  job that runs no project code opens the pull request. The App is configured
+  with the new repository variable `PRICING_REFRESH_APP_CLIENT_ID` and secret
+  `PRICING_REFRESH_APP_PRIVATE_KEY`. Do not create the old
+  `PRICING_BOT_CLIENT_ID` and `PRICING_BOT_PRIVATE_KEY`, and delete them if
+  they exist: revisions from before the split read them in the job that installs
+  dependencies.
+
 ### Fixed
 
 - Add a Refresh delivery health check that fails once the `bot/pricing-refresh`
-  pull request has been open more than 8 days, naming it and whether it changes
-  prices or only verification metadata. Liveness had passed for seven weeks
-  while that pull request waited unmerged.
+  pull request has been open more than 8 days, naming it and whether its diff
+  holds a price table or only metadata files. Liveness had passed for seven
+  weeks while that pull request waited unmerged.
 - Comment on the health issue when the failing set changes and every 7 days
   while red. Preview refresh dispatches no longer count as liveness.
+- Request the Azure GPU sizes `Standard_NC4as_T4_v3` and
+  `Standard_NC8as_T4_v3` under their exact names. Since October 2026 the
+  refresh had asked for them under a miscased name, Azure returned no items,
+  and the two prices were kept and stamped verified without being compared.
+  Both values were confirmed unchanged against the live API. The first refresh
+  after this fix changes their source URLs in the Azure metadata, so its pull
+  request waits for a manual merge.
+- Ask Azure again, at most twice and after a pause, for a VM size whose price
+  request failed, so a single throttled request no longer leaves the price
+  unconfirmed. A size Azure answers with no items is not asked again. A price is
+  confirmed only when Azure's items are filed under exactly the requested size
+  and give one Linux price; an answer for another size at the same price no
+  longer confirms it. Each item must also be for `eastus`, the
+  `Virtual Machines` service and `Consumption` pricing, in `USD` per
+  `1 Hour`, with a numeric price, so a price for another region, currency or
+  unit cannot confirm the bundled one by matching its number.
+- Fail the GCP refresh when a generated table holds an entry the generator does
+  not check: a region the refresh does not request, or a name outside the
+  generator mapping for that table. Such an entry used to be copied forward
+  unchecked under each new verification date.
+- Fail the AWS refresh when the EC2 CSV has no Tenancy, TermType,
+  CapacityStatus, Product Family, Unit or Currency column, or the RDS CSV has no
+  Database Engine, Deployment Option, TermType, Unit or Currency column. A
+  missing column used to widen the price selection without any warning. A row
+  now counts only when its unit is `Hrs`, its currency is `USD` and its price
+  is a plain decimal number. The price used to be read by its leading digits, so
+  a field such as `0.0116 per GB` read as 0.0116.
+- The EC2 capacity-status filter had never applied, because the refresh looked
+  for a `Capacity Status` column and AWS names it `CapacityStatus`. Both
+  spellings are now read. The first refresh with the filter applied
+  (2026-12-13) returned the same 107 EC2 prices, none changed; earlier
+  refreshes were not re-run.
 
 ## [1.2.3] - 2026-10-08
 

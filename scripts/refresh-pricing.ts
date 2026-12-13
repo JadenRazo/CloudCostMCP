@@ -83,7 +83,32 @@ interface DiffEntry {
   reason?: string;
 }
 
+/**
+ * Prices kept because the provider returned nothing for that SKU.
+ *
+ * The coverage floor lets a refresh succeed with up to a fifth of a table in
+ * this state, and the metadata is still stamped as verified today. A person
+ * reading the pull request can see the "no live data" lines and judge them.
+ * The merge controller cannot, so the count travels with the delivery
+ * (REFRESH_RECEIPT below) and the controller merges only at zero.
+ */
+const unconfirmedPrices: string[] = [];
+
+/**
+ * Prices this run added or changed, across all three providers. The merge
+ * controller infers "no price moved" from the pull request touching only
+ * metadata; this is the generator saying so itself, so a table that changed
+ * here but never reached the pull request cannot pass for an unchanged one.
+ */
+let changedPrices = 0;
+
 function printDiff(label: string, entries: DiffEntry[]): void {
+  for (const e of entries) {
+    if (e.action === "KEEP" && e.reason === "no live data") {
+      unconfirmedPrices.push(`${label}: ${e.sku}`);
+    }
+    if (e.action === "ADD" || e.action === "CHG") changedPrices++;
+  }
   const add = entries.filter((e) => e.action === "ADD").length;
   const chg = entries.filter((e) => e.action === "CHG").length;
   const keep = entries.filter((e) => e.action === "KEEP").length;
@@ -363,6 +388,17 @@ function buildGcpTable(
   let changed = 0;
   const missing: string[] = [];
 
+  // Everything already in the file has to be something this function checks.
+  // A region or name outside the mapping would be copied forward untouched,
+  // refresh after refresh, and still sit under a fresh verification date.
+  for (const [region, row] of Object.entries(existing)) {
+    for (const bundledName of Object.keys(row)) {
+      if (!regions.includes(region) || !Object.hasOwn(skuMap, bundledName)) {
+        missing.push(`${region}/${bundledName} (not in the generator mapping)`);
+      }
+    }
+  }
+
   for (const region of regions) {
     const row: Record<string, number> = { ...(existing[region] ?? {}) };
     for (const [bundledName, sourceKey] of Object.entries(skuMap)) {
@@ -468,6 +504,10 @@ async function refreshGcpPricing(): Promise<void> {
     return;
   }
 
+  changedPrices += [compute, disk, storage].reduce(
+    (sum, built) => sum + built.added + built.changed,
+    0,
+  );
   console.log(`  GCP snapshot vintage: ${vintage} (${regions.length} regions requested)`);
   console.log(
     `  compute-engine.json:  ${compute.matched} prices, ${compute.added} new, ${compute.changed} changed, ` +
@@ -529,6 +569,8 @@ async function refreshGcpPricing(): Promise<void> {
 const AWS_BULK_BASE = "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws";
 const AWS_REFRESH_REGION = "us-east-1";
 const AWS_CSV_TIMEOUT_MS = 180_000;
+// A price field that is a decimal number and nothing else.
+const PLAIN_PRICE = /^\d+(\.\d+)?$/;
 
 /**
  * Stream the EC2 CSV for a region and return a map of instanceType -> Linux
@@ -563,6 +605,8 @@ async function fetchAwsEc2Prices(region: string): Promise<Map<string, number>> {
     let colTermType = -1;
     let colCapacityStatus = -1;
     let colProductFamily = -1;
+    let colUnit = -1;
+    let colCurrency = -1;
     let colPrice = -1;
 
     while (true) {
@@ -588,11 +632,33 @@ async function fetchAwsEc2Prices(region: string): Promise<Map<string, number>> {
               else if (n === "Operating System") colOS = h;
               else if (n === "Tenancy") colTenancy = h;
               else if (n === "TermType") colTermType = h;
-              else if (n === "Capacity Status") colCapacityStatus = h;
+              // The column is "CapacityStatus". This looked for "Capacity
+              // Status" and never found it, so until December 2026 the "Used"
+              // filter below did not run and capacity-reservation rows were
+              // candidates too. The first refresh with the filter applied
+              // returned the same 107 prices. Both spellings are accepted.
+              else if (n === "CapacityStatus" || n === "Capacity Status") colCapacityStatus = h;
               else if (n === "Product Family") colProductFamily = h;
+              else if (n === "Unit") colUnit = h;
+              else if (n === "Currency") colCurrency = h;
               else if (n === "PricePerUnit" || n === "Price Per Unit") colPrice = h;
             }
             if (colInstanceType === -1 || colOS === -1 || colPrice === -1) return prices;
+            // Each filter below used to apply only if its column was found, so
+            // a renamed header silently widened the selection to rows that are
+            // not the price being verified (dedicated tenancy, reservations).
+            if (
+              [
+                colTenancy,
+                colTermType,
+                colCapacityStatus,
+                colProductFamily,
+                colUnit,
+                colCurrency,
+              ].includes(-1)
+            ) {
+              throw new Error("AWS EC2 CSV is missing a column the price selection needs");
+            }
             headerFound = true;
           }
           continue;
@@ -605,10 +671,14 @@ async function fetchAwsEc2Prices(region: string): Promise<Map<string, number>> {
         if (colTermType !== -1 && fields[colTermType] !== "OnDemand") continue;
         if (colCapacityStatus !== -1 && fields[colCapacityStatus] !== "Used") continue;
         if ((fields[colOS] ?? "") !== "Linux") continue;
+        if (fields[colUnit] !== "Hrs" || fields[colCurrency] !== "USD") continue;
 
         const instanceType = fields[colInstanceType] ?? "";
         const rawPrice = fields[colPrice] ?? "";
-        if (!instanceType || !rawPrice) continue;
+        // parseFloat reads the leading digits of anything, so "0.0116 per GB"
+        // would have matched a bundled 0.0116. The field has to be a number
+        // and nothing else.
+        if (!instanceType || !PLAIN_PRICE.test(rawPrice)) continue;
         const p = parseFloat(rawPrice);
         if (!isFinite(p) || p <= 0) continue;
 
@@ -669,6 +739,8 @@ async function fetchAwsRdsPrices(region: string): Promise<Map<string, number>> {
     let colEngine = -1;
     let colDeployment = -1;
     let colTermType = -1;
+    let colUnit = -1;
+    let colCurrency = -1;
     let colPrice = -1;
 
     while (true) {
@@ -693,9 +765,16 @@ async function fetchAwsRdsPrices(region: string): Promise<Map<string, number>> {
               else if (n === "Database Engine") colEngine = h;
               else if (n === "Deployment Option") colDeployment = h;
               else if (n === "TermType") colTermType = h;
+              else if (n === "Unit") colUnit = h;
+              else if (n === "Currency") colCurrency = h;
               else if (n === "PricePerUnit" || n === "Price Per Unit") colPrice = h;
             }
             if (colInstanceType === -1 || colPrice === -1) return prices;
+            // Without these the cheapest row of any engine or deployment
+            // would stand in for PostgreSQL Single-AZ.
+            if ([colEngine, colDeployment, colTermType, colUnit, colCurrency].includes(-1)) {
+              throw new Error("AWS RDS CSV is missing a column the price selection needs");
+            }
             headerFound = true;
           }
           continue;
@@ -707,9 +786,15 @@ async function fetchAwsRdsPrices(region: string): Promise<Map<string, number>> {
         if (colEngine !== -1 && fields[colEngine] !== "PostgreSQL") continue;
         if (colDeployment !== -1 && fields[colDeployment] !== "Single-AZ") continue;
 
+        // The RDS file also prices storage, IOPS and serverless capacity, per
+        // GB-month and other units. Only an hourly USD row is an instance price.
+        if (fields[colUnit] !== "Hrs" || fields[colCurrency] !== "USD") continue;
+
         const instanceType = fields[colInstanceType] ?? "";
-        const p = parseFloat(fields[colPrice] ?? "");
-        if (!instanceType || !isFinite(p) || p <= 0) continue;
+        const rawPrice = fields[colPrice] ?? "";
+        if (!instanceType || !PLAIN_PRICE.test(rawPrice)) continue;
+        const p = parseFloat(rawPrice);
+        if (!isFinite(p) || p <= 0) continue;
         // Same min-reduction as EC2: pick the cheapest matching row to avoid
         // license/storage variants inflating the fallback table.
         const existing = prices.get(instanceType);
@@ -881,6 +966,10 @@ function formatConstBlock(name: string, map: Record<string, number>): string {
 
 interface AzurePriceItem {
   armSkuName: string;
+  armRegionName: string;
+  currencyCode: string;
+  type: string;
+  unitOfMeasure: string;
   retailPrice: number;
   unitPrice: number;
   productName: string;
@@ -893,11 +982,34 @@ interface AzurePriceItem {
 const AZURE_API = "https://prices.azure.com/api/retail/prices";
 const AZURE_REGION = "eastus";
 
-async function azureQuery(filter: string): Promise<AzurePriceItem[]> {
+// Azure throttles this API from CI runners (HTTP 429, and requests that hang
+// until the timeout). Failed requests are asked again after the first pass.
+const AZURE_RETRY_ROUNDS = 2;
+const AZURE_RETRY_PAUSE_MS = 30_000;
+// The build, the tests and the upload of whatever did refresh still have to
+// run after Azure, inside the job's time limit. A provider that hangs must not
+// take the other two providers' delivery down with it, so all Azure requests
+// share one budget, and a size still unanswered when it runs out is kept as
+// unconfirmed. The budget stops new requests; one already under way can run
+// to its own timeout and its retry waits (a few seconds) past the deadline.
+const AZURE_BUDGET_MS = 8 * 60_000;
+const AZURE_REQUEST_TIMEOUT_MS = 30_000;
+
+function pause(ms: number): Promise<void> {
+  // Same rule as fetchWithRetry: no real waiting under the test runner.
+  if (process.env.NODE_ENV === "test" || process.env.VITEST) return Promise.resolve();
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+/** Null means the request failed; an empty list means Azure answered with nothing. */
+async function azureQuery(filter: string, retries: number): Promise<AzurePriceItem[] | null> {
   try {
     const url = `${AZURE_API}?$filter=${encodeURIComponent(filter)}`;
-    const resp = await fetchWithRetry(url);
-    if (!resp.ok) return [];
+    const resp = await fetchWithRetry(url, undefined, {
+      maxRetries: retries,
+      defaultTimeoutMs: AZURE_REQUEST_TIMEOUT_MS,
+    });
+    if (!resp.ok) return null;
     const body = await resp.text();
     const data = JSON.parse(body) as { Items: AzurePriceItem[]; NextPageLink?: string };
     // Do not certify a truncated result set without fetching its other pages.
@@ -909,28 +1021,36 @@ async function azureQuery(filter: string): Promise<AzurePriceItem[]> {
     });
     return data.Items ?? [];
   } catch {
-    return [];
+    return null;
   }
 }
 
 /**
  * Convert a fallback table key (e.g. standard_d2s_v5) to the ARM SKU name
- * Azure's API expects (Standard_D2s_v5). Azure SKU names are case-insensitive
- * at the API but the API still filters exact strings, so we preserve the
- * canonical mixed case.
+ * Azure's API expects (Standard_D2s_v5). The API filters armSkuName as an
+ * exact, case-sensitive string: a name in the wrong case is not an error, it
+ * is an empty result.
+ *
+ * That is what happened to the two GPU sizes. This function used to produce
+ * Standard_Nc4as_t4_v3, Azure answered with zero items every week from October
+ * 2026, and because 46 of 48 sizes still cleared the coverage floor the two
+ * prices were kept and stamped as verified without ever being compared. The
+ * canonical names are Standard_NC4as_T4_v3 and Standard_NC8as_T4_v3.
  */
-function vmKeyToArmSku(key: string): string {
-  // standard_d2s_v5 -> Standard_D2s_v5
-  // Rules: leading token is always "Standard"; version tokens (v<digit>,
-  // t<digit>) stay lowercase; the family token upper-cases the first letter
-  // but preserves size-suffix letters (e.g. d2s, nc4as). This matches Azure's
-  // armSkuName casing exactly.
+export function vmKeyToArmSku(key: string): string {
+  // standard_d2s_v5      -> Standard_D2s_v5
+  // standard_nc4as_t4_v3 -> Standard_NC4as_T4_v3
   return key
     .split("_")
     .map((part, i) => {
       if (i === 0) return "Standard";
       if (/^v\d+$/.test(part)) return part; // version suffix: v3, v5, v6
-      if (/^t\d+$/.test(part)) return part; // GPU tier suffix: t4
+      // Accelerator segment between the size and the version: T4, A10.
+      if (/^[a-z]\d+$/.test(part)) return part.toUpperCase();
+      // GPU families are two capitals (NC, ND, NG, NP, NV). Other families
+      // capitalise the first letter only, and a second letter there is a
+      // lower-case sub-family (Eb8as), so this cannot be applied to all.
+      if (/^n[cdgpv]\d/.test(part)) return part.slice(0, 2).toUpperCase() + part.slice(2);
       return part.charAt(0).toUpperCase() + part.slice(1);
     })
     .join("_");
@@ -942,30 +1062,74 @@ async function refreshAzureFallback(): Promise<void> {
   const vmDiff: DiffEntry[] = [];
   const nextVm: Record<string, number> = {};
 
+  const vmFilter = (armSku: string) =>
+    `serviceName eq 'Virtual Machines' and armRegionName eq '${AZURE_REGION}' and priceType eq 'Consumption' and armSkuName eq '${armSku}'`;
+  const sourceUrl = (key: string) =>
+    `${AZURE_API}?$filter=${encodeURIComponent(vmFilter(vmKeyToArmSku(key)))}`;
+  const deadline = Date.now() + AZURE_BUDGET_MS;
+  // Past the deadline nothing more is asked; the size stays unanswered.
+  const ask = (key: string, retries: number) =>
+    Date.now() < deadline
+      ? azureQuery(vmFilter(vmKeyToArmSku(key)), retries)
+      : Promise.resolve(null);
+  const answers = new Map<string, AzurePriceItem[] | null>();
+  for (const key of Object.keys(VM_BASE_PRICES)) {
+    answers.set(key, await ask(key, 3));
+  }
+  // A request that failed says nothing about the price. Before settling for
+  // the bundled value, wait for the throttle to clear and ask again. A size
+  // Azure answered with no items is not retried: that answer will not change.
+  for (let round = 0; round < AZURE_RETRY_ROUNDS; round++) {
+    const failed = [...answers].filter(([, items]) => items === null).map(([key]) => key);
+    if (failed.length === 0) break;
+    if (Date.now() + AZURE_RETRY_PAUSE_MS >= deadline) {
+      console.log(`  ${failed.length} Azure request(s) failed and no time is left to ask again`);
+      break;
+    }
+    console.log(`  ${failed.length} Azure request(s) failed; asking again after a pause`);
+    await pause(AZURE_RETRY_PAUSE_MS);
+    // One attempt each: the pause was the backoff.
+    for (const key of failed) answers.set(key, await ask(key, 0));
+  }
+
   for (const [key, oldPrice] of Object.entries(VM_BASE_PRICES)) {
     const armSku = vmKeyToArmSku(key);
-    const items = await azureQuery(
-      `serviceName eq 'Virtual Machines' and armRegionName eq '${AZURE_REGION}' and priceType eq 'Consumption' and armSkuName eq '${armSku}'`,
-    );
-    // Prefer Linux (non-Windows) consumption price
-    const linux = items.find(
+    // Linux (non-Windows) consumption price for exactly this size. The filter
+    // asks for the size by name, but the answer is checked rather than
+    // assumed, and it has to be one price: two sizes that happen to cost the
+    // same (D2s_v4 and D2s_v5 both do) would otherwise confirm each other.
+    const linux = (answers.get(key) ?? []).filter(
       (i) =>
+        i.armSkuName === armSku &&
+        // The query filters on these as well. They are read back because a
+        // price for another region, in another currency or per another unit
+        // can be the same number, and would confirm nothing about this entry.
+        i.armRegionName === AZURE_REGION &&
+        i.serviceName === "Virtual Machines" &&
+        i.type === "Consumption" &&
+        i.currencyCode === "USD" &&
+        i.unitOfMeasure === "1 Hour" &&
+        Number.isFinite(i.unitPrice) &&
         !i.productName.includes("Windows") &&
         !i.skuName.includes("Windows") &&
         !i.meterName.includes("Low Priority") &&
         !i.meterName.includes("Spot") &&
         i.unitPrice > 0,
     );
-    if (!linux) {
+    // Compared as Azure sent them. Rounding first would let 0.09600 and
+    // 0.09601 pass for one price.
+    const offered = new Set(linux.map((i) => i.unitPrice));
+    if (offered.size !== 1) {
+      if (offered.size > 1) {
+        console.log(`  ${armSku}: ${offered.size} different Linux prices returned; not confirmed`);
+      }
       nextVm[key] = oldPrice;
       vmDiff.push({ action: "KEEP", sku: key, after: oldPrice, reason: "no live data" });
       continue;
     }
-    const rounded = roundPrice(linux.unitPrice);
-    const receipt = sourceReceipts.get(
-      `${AZURE_API}?$filter=${encodeURIComponent(`serviceName eq 'Virtual Machines' and armRegionName eq '${AZURE_REGION}' and priceType eq 'Consumption' and armSkuName eq '${armSku}'`)}`,
-    );
-    if (receipt) receipt.source_vintage = linux.effectiveStartDate;
+    const rounded = roundPrice(linux[0].unitPrice);
+    const receipt = sourceReceipts.get(sourceUrl(key));
+    if (receipt) receipt.source_vintage = linux[0].effectiveStartDate;
     nextVm[key] = rounded;
     if (Math.abs(rounded - oldPrice) > 1e-6) {
       vmDiff.push({ action: "CHG", sku: key, before: oldPrice, after: rounded });
@@ -1007,7 +1171,12 @@ async function refreshAzureFallback(): Promise<void> {
       "DISK_BASE_PRICES (src/pricing/azure/fallback-data.ts)",
       "DB_BASE_PRICES (src/pricing/azure/fallback-data.ts)",
     ],
-    sources: [...sourceReceipts.values()].filter((receipt) => receipt.url.startsWith(AZURE_API)),
+    // In table order, not the order the answers arrived in. A size that was
+    // throttled and answered on a later pass would otherwise move to the end
+    // of the list, and a reordered source list reads as a changed one.
+    sources: Object.keys(VM_BASE_PRICES)
+      .map((key) => sourceReceipts.get(sourceUrl(key)))
+      .filter((receipt) => receipt !== undefined),
   });
   console.log("  Wrote src/pricing/azure/fallback-data.ts and data/azure-pricing/metadata.json");
 }
@@ -1147,6 +1316,8 @@ function writeProviderMetadata(
 
 export async function main() {
   refreshFailures.length = 0;
+  unconfirmedPrices.length = 0;
+  changedPrices = 0;
   sourceReceipts.clear();
   console.log(`=== CloudCostMCP Pricing Refresh — ${new Date().toISOString().split("T")[0]} ===`);
   console.log(`Mode: ${WRITE_MODE ? "WRITE" : "report-only"}\n`);
@@ -1158,6 +1329,23 @@ export async function main() {
   console.log("\n=== Done ===");
   if (!WRITE_MODE) {
     console.log("Re-run with --write to persist changes.");
+  }
+  console.log(`Prices kept without live confirmation: ${unconfirmedPrices.length}`);
+  console.log(`Prices added or changed: ${changedPrices}`);
+  if (process.env.REFRESH_RECEIPT) {
+    writeFileSync(
+      process.env.REFRESH_RECEIPT,
+      JSON.stringify(
+        {
+          failures: refreshFailures.length,
+          unverified: unconfirmedPrices.length,
+          changed: changedPrices,
+          unverified_skus: unconfirmedPrices,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
   }
 
   if (refreshFailures.length > 0) {

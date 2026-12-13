@@ -11,9 +11,32 @@ const workflowPath = ".github/workflows/refresh-pricing.yml";
 // would otherwise hide a failed production run for a week.
 export const PREVIEW_RUN_TITLE = "Refresh Pricing (preview)";
 
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
 export function selectLatestRefreshRun(runs, { branch, workflowId, now = Date.now() }) {
   if (!Array.isArray(runs) || !branch || !Number.isSafeInteger(workflowId)) {
     throw new Error("invalid refresh run scope or response");
+  }
+  // Every record is checked before any is set aside. A newer failed run with
+  // no branch or workflow id would otherwise drop out of the list, and one
+  // whose start time is "2026" would sort as January: either way the last
+  // success would be reported as the latest firing.
+  for (const run of runs) {
+    if (
+      typeof run?.head_branch !== "string" ||
+      run.head_branch === "" ||
+      !Number.isSafeInteger(run?.workflow_id) ||
+      !Number.isSafeInteger(run?.id)
+    ) {
+      throw new Error(`refresh run record ${run?.id ?? "without an id"} cannot be identified`);
+    }
+    if (
+      typeof run.created_at !== "string" ||
+      !INSTANT.test(run.created_at) ||
+      !Number.isFinite(Date.parse(run.created_at))
+    ) {
+      throw new Error(`invalid creation timestamp for refresh run ${run.id}`);
+    }
   }
   const scoped = runs.filter(
     (run) =>
@@ -21,11 +44,6 @@ export function selectLatestRefreshRun(runs, { branch, workflowId, now = Date.no
       run.workflow_id === workflowId &&
       !(run.event === "workflow_dispatch" && run.display_title === PREVIEW_RUN_TITLE),
   );
-  for (const run of scoped) {
-    if (!Number.isFinite(Date.parse(run.created_at))) {
-      throw new Error(`invalid creation timestamp for refresh run ${run.id}`);
-    }
-  }
   // Creation time describes the latest firing. updated_at can move an old
   // rerun ahead of a more recent failure and falsely certify the loop.
   scoped.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id);
@@ -40,7 +58,11 @@ export function selectLatestRefreshRun(runs, { branch, workflowId, now = Date.no
       createdAt: latest.created_at,
       conclusion: latest.conclusion,
       headSha: latest.head_sha,
+      // The merge controller ties a pull request to the exact attempt that
+      // delivered it, and to the span of time that attempt could have written in.
+      runAttempt: latest.run_attempt,
       status: latest.status,
+      updatedAt: latest.updated_at,
       workflowId: latest.workflow_id,
     },
   ];

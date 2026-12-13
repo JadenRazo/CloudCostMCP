@@ -192,6 +192,29 @@ describe("owned GCP catalog generation", () => {
       });
     expect(() => catalogRate(item, "h", NOW)).toThrow();
   });
+  it.each([
+    [
+      "future",
+      (item: CatalogSku) => (item.pricingInfo[0].effectiveTime = "2026-10-09T00:00:00Z"),
+      "1 pricing entries, latest effective 2026-10-09T00:00:00Z",
+    ],
+    [
+      "stale",
+      (item: CatalogSku) => (item.pricingInfo[0].effectiveTime = "2026-10-01T00:00:00Z"),
+      "1 pricing entries, latest effective 2026-10-01T00:00:00Z",
+    ],
+    [
+      "missing",
+      (item: CatalogSku) => (item.pricingInfo = []),
+      "0 pricing entries, latest effective absent",
+    ],
+  ])("says what it found when %s pricing fails", (_kind, edit, found) => {
+    const item = sku("E2 Instance Core running in Iowa");
+    edit(item);
+    expect(() => catalogRate(item, "h", NOW)).toThrow(
+      `SKU E2 Instance Core running in Iowa has missing, future or stale current pricing (${found}, checked 2026-10-08T04:00:00.000Z; "E2 Instance Core running in Iowa")`,
+    );
+  });
   it("rejects unsupported families and invalid shape quantities", () => {
     expect(() => machineComponents("bogus-2", { cpu: 2, ram: 4 })).toThrow("Unsupported");
     expect(() => machineComponents("e2-standard-2", { cpu: 0, ram: 4 })).toThrow("Invalid");

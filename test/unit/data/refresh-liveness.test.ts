@@ -70,10 +70,56 @@ describe("refresh liveness run selection", () => {
     ).toBe(old.id);
   });
 
+  // A record that cannot be identified is not set aside: it could be the
+  // newest firing, and dropping it would report the last success instead.
+  it.each([
+    ["no workflow id", { workflow_id: undefined }],
+    ["a workflow id that is a string", { workflow_id: String(scope.workflowId) }],
+    ["no branch", { head_branch: undefined }],
+    ["an empty branch", { head_branch: "" }],
+    ["no id", { id: undefined }],
+  ])("refuses the history when a newer failed run has %s", (_label, change) => {
+    const failed = { ...current, id: current.id + 1, conclusion: "failure", ...change };
+    for (const runs of [
+      [current, failed],
+      [failed, current],
+    ]) {
+      expect(() => selectLatestRefreshRun(runs, scope)).toThrow(/cannot be identified/);
+    }
+  });
+
+  it.each([
+    ["only a year", "2026"],
+    ["a bare number", "1"],
+    ["no time zone", "2026-10-07T07:40:00"],
+    ["nothing in it", ""],
+  ])("refuses the history when a newer failed run starts at %s", (_label, created_at) => {
+    const failed = { ...current, id: current.id + 1, conclusion: "failure", created_at };
+    expect(() => selectLatestRefreshRun([current, failed], scope)).toThrow(
+      /invalid creation timestamp/,
+    );
+  });
+
   it("preserves queued/in-progress status and null conclusion for the existing gate", () => {
     expect(
       selectLatestRefreshRun([{ ...current, status: "queued", conclusion: null }], scope)[0],
     ).toMatchObject({ status: "queued", conclusion: null });
+  });
+
+  it("reports the attempt and last update the merge controller binds a delivery to", () => {
+    const retried = { ...current, run_attempt: 2, updated_at: "2026-10-07T07:58:10Z" };
+    expect(selectLatestRefreshRun([old, retried], scope)).toEqual([
+      {
+        databaseId: current.id,
+        createdAt: current.created_at,
+        conclusion: "success",
+        headSha: current.head_sha,
+        runAttempt: 2,
+        status: "completed",
+        updatedAt: "2026-10-07T07:58:10Z",
+        workflowId: scope.workflowId,
+      },
+    ]);
   });
 
   it("reports an empty scope rather than accepting another branch's success", () => {
