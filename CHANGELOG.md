@@ -15,6 +15,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   matching override floors so a regenerated lockfile cannot resolve back into
   a vulnerable range. Updated dev tooling also clears a high vite advisory.
 
+### Changed
+
+- Merge the weekly pricing refresh pull request automatically, but only when
+  the refresh succeeded for every provider, only verification fields in the
+  three `metadata.json` files changed and pull-request CI passed on that head.
+  Price changes, partial refreshes and anything else still wait for the owner.
+  The job that installs dependencies and calls providers is now read-only; a
+  separate job that runs no project code opens the pull request.
+
 ### Fixed
 
 - Add a Refresh delivery health check that fails once the `bot/pricing-refresh`

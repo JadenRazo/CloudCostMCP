@@ -38,7 +38,11 @@ changed: the sources were retrieved and verified again and no price moved, so
 the review checks the provider receipts. "price tables changed" means a
 generated table such as `data/gcp-pricing/compute-engine.json` or
 `src/pricing/aws/fallback-data.ts` changed, so the reviewer also compares the
-new numbers. Merge the pull request, or close it if it is wrong.
+new numbers. A metadata-only pull request normally merges without a person
+(see [How refreshed data reaches main](#how-refreshed-data-reaches-main)), so
+one that is still waiting failed a condition; the latest Merge Verified
+Pricing Refresh run summary says which. Merge the pull request, or close it if
+it is wrong.
 
 Refresh Pricing titles a dispatch with `preview=true` as
 `Refresh Pricing (preview)`. The liveness check skips dispatches with that
@@ -46,16 +50,101 @@ title, because a preview opens no pull request and its success must not hide a
 failed scheduled run. Scheduled runs and dispatches with `preview=false` still
 count.
 
-## Review and merge the refreshed data
+## How refreshed data reaches main
 
-Refresh Pricing fetches the configured provider sources, validates coverage and
-source vintage, generates tables, builds and tests, then opens or updates
-`bot/pricing-refresh`. Review its provider receipts and generated diff before
-merging. A rates-unchanged metadata diff is valid only after real successful
-retrieval and verification. Source vintage is distinct from retrieval time and
-verification time. The 21-day freshness gate is unchanged.
+Refresh Pricing splits the work between two jobs. The `refresh` job installs
+dependencies, fetches the configured provider sources, validates coverage and
+source vintage, generates tables, then builds and tests against them. Its token
+can only read the repository, its checkout keeps no credentials, and it never
+receives the App key or any token that can write. It hands the generated files
+to the `deliver` job as an artifact. The `deliver` job runs no project code and
+installs nothing: it checks out main, copies regular files from the artifact
+into the four refreshed directories, and opens or updates
+`bot/pricing-refresh`. A hidden file, or anything that is not a regular file,
+in the artifact stops it. If `deliver` fails, the run files the refresh-failure
+issue just as a failed refresh does. `deliver` can be re-run on its own while
+the artifact is kept (3 days): it takes the artifact name from the refresh job,
+so a re-run finds the files that attempt uploaded. A rates-unchanged metadata
+diff is valid only after real successful retrieval and verification. Source
+vintage is distinct from retrieval time and verification time. The 21-day
+freshness gate is unchanged.
 
-With the existing GITHUB_TOKEN fallback, GitHub can quarantine the PR-event CI
+When the repository variable `PRICING_BOT_CLIENT_ID` and the secret
+`PRICING_BOT_PRIVATE_KEY` are set, `deliver` opens the pull request as the
+pricing App, so its pull-request CI runs without an approval. The Merge
+Verified Pricing Refresh workflow (`refresh-pricing-merge.yml`) then decides
+what to do with it. It runs main's code when CI finishes on the refresh branch
+and when a production refresh finishes on main. It reads the pull request
+through the API and never checks out or runs its content. It merges only when
+every condition in `scripts/refresh-merge.mjs` holds:
+
+- The pricing App opened the pull request, it is the only open one from
+  `bot/pricing-refresh` in this repository, it targets main and it is not a
+  draft.
+- The App itself pushed the current head. GitHub's activity record for the
+  branch must show its newest push leaving exactly that commit, made by the
+  same App that opened the pull request. A later push by anyone else stops
+  the merge until the next refresh replaces the branch.
+- The latest production refresh on main completed successfully, which means
+  every provider refreshed. Preview dispatches do not count. The pull
+  request's head commit is not older than the start of that run.
+- All three `data/*-pricing/metadata.json` files changed, so every provider was
+  re-verified, and nothing else changed. In them only verification fields
+  moved: `last_verified`, `verified_at`, `last_updated`, `generated_at`, and
+  each source's `retrieved_at`, `sha256`, `source_vintage`, `pages` and
+  `sku_count`. `last_verified` and every `retrieved_at` must move forward,
+  `last_updated` and `generated_at` must not move backwards, and no date may be
+  in the future. Every timestamp must be a real UTC instant ending in `Z`. Each
+  `retrieved_at` must fall within the day before `verified_at`, and
+  `generated_at` must not be later than it, with 5 minutes allowed for clock
+  skew. Everything else, including the
+  bundled price count, the source list, the refresh policy, the curated
+  datasets and the generator inputs, must be identical.
+- The newest pull-request CI run on that exact head commit passed. A CI run
+  started by a dispatch does not count.
+- The branch is current with main. When it is behind, the controller updates
+  the branch and decides again when CI finishes on the new head. It does this
+  at most twice; after that the pull request waits for the next refresh to
+  rebuild it.
+
+The merge is a squash merge through the normal protected merge, pinned to the
+head commit that was evaluated, so a later push to the branch makes GitHub
+reject it. Branch protection is unchanged and still applies, including the
+required `ci` check and the rule that the branch is up to date.
+
+A price change, a partial refresh or any failed condition leaves the pull
+request for the owner to review. Review its provider receipts and generated
+diff before merging. The Refresh delivery check in Health names a pull request
+that has waited more than 8 days.
+
+Each controller run writes its decision and every reason to the run summary,
+and keeps them for 14 days in the `refresh-merge-<run id>` artifact. To see
+what it would decide without acting, run Merge Verified Pricing Refresh from
+main with `workflow_dispatch` and leave `apply` off, which is the default.
+With `apply` on, a manual run acts as an automatic one would.
+
+To turn automatic merging off, delete the `PRICING_BOT_CLIENT_ID` variable.
+The refresh then opens its pull request with GITHUB_TOKEN as described below,
+and the controller leaves that pull request alone.
+
+### One-time App setup
+
+1. Create a GitHub App owned by this account, with the webhook turned off.
+2. Give it only the repository permissions Contents (read and write) and
+   Pull requests (read and write). GitHub adds Metadata (read) itself.
+3. Allow it to be installed only on this account, then install it on this
+   repository only.
+4. Store its client ID as the repository variable `PRICING_BOT_CLIENT_ID` and
+   a private key as the repository secret `PRICING_BOT_PRIVATE_KEY`.
+
+A pull request opened before the App was set up keeps its original author, so
+the controller leaves it for review. Merge or close it once; later refreshes
+open their pull request as the App.
+
+### Without the App
+
+This is the fallback when `PRICING_BOT_CLIENT_ID` is not set. The pull
+request is opened with GITHUB_TOKEN, and GitHub can quarantine its PR-event CI
 run as `action_required`. An owner must inspect the PR Checks tab and use
 **Approve and run**, then wait for the required `ci` check and review before
 merging. The independently dispatched CI checks the exact branch commit but
@@ -63,8 +152,8 @@ does not release that approval gate. Production PR #52 demonstrated this:
 [refresh](https://github.com/JadenRazo/CloudCostMCP/actions/runs/37579173013),
 [dispatch CI](https://github.com/JadenRazo/CloudCostMCP/actions/runs/37579299923),
 [approved PR-event CI](https://github.com/JadenRazo/CloudCostMCP/actions/runs/37579286447).
-Do not add credentials, auto-approve quarantined runs or change protections to
-avoid this review requirement. No automatic merge is configured.
+
+### GCP generation and receipts
 
 GCP pricing generation is owned by this repository. The refresh and daily GCP
 smoke steps use the repository's `GCP_PRICING_API_KEY`, restricted to Cloud
@@ -86,9 +175,10 @@ reported separately. See [generator maintenance](../scripts/gcp/README.md).
 
 The completion listener diagnoses GitHub jobs and check annotations. It retries
 once only when a scheduled default-branch run failed to acquire a hosted runner
-before any steps executed. It reruns the failed refresh job and its downstream
-CI dispatch. Provider errors, partial execution, forks, successful handoffs and
-attempts beyond the first are not automatically replayed. The diagnostic artifact
+before any steps executed. It reruns the failed refresh job and the jobs that
+depend on it: delivery, the failure issue and the CI dispatch. Provider errors,
+partial execution, forks, successful handoffs and attempts beyond the first are
+not automatically replayed. The diagnostic artifact
 is written before any rerun request. The listener uses only Actions write,
 Checks read and Contents read, with no provider or PR credentials.
 

@@ -117,9 +117,33 @@ describe("refresh recovery policy", () => {
   });
 });
 
+type WorkflowStep = {
+  id?: string;
+  name?: string;
+  if?: string;
+  uses?: string;
+  run?: string;
+  env?: Record<string, string>;
+  with?: Record<string, unknown>;
+};
+type WorkflowJob = {
+  name?: string;
+  if?: string;
+  needs?: string | string[];
+  permissions?: Record<string, string>;
+  env?: Record<string, string>;
+  "runs-on"?: string;
+  outputs?: Record<string, string>;
+  steps: WorkflowStep[];
+};
+
+const flat = (text: string | undefined) => (text ?? "").replace(/\s+/g, " ");
+const stepNames = (job: WorkflowJob) => job.steps.map((s) => s.name);
+const refreshWorkflow = () => parse(readFileSync(".github/workflows/refresh-pricing.yml", "utf8"));
+
 describe("workflow recovery and preview contract", () => {
   it("gives the catalog secret only to provider refresh and daily smoke steps", () => {
-    const refresh = parse(readFileSync(".github/workflows/refresh-pricing.yml", "utf8"));
+    const refresh = refreshWorkflow();
     const health = parse(readFileSync(".github/workflows/health.yml", "utf8"));
     const key = "${{ secrets.GCP_PRICING_API_KEY }}";
     expect(refresh.env).toBeUndefined();
@@ -141,32 +165,186 @@ describe("workflow recovery and preview contract", () => {
     expect(JSON.stringify(refresh.jobs["dispatch-fallback-ci"])).not.toContain(
       "GCP_PRICING_API_KEY",
     );
+    for (const [name, job] of Object.entries(refresh.jobs as Record<string, WorkflowJob>)) {
+      if (name !== "refresh") expect(JSON.stringify(job)).not.toContain("GCP_PRICING_API_KEY");
+    }
     expect(readFileSync(".github/workflows/refresh-pricing-recovery.yml", "utf8")).not.toContain(
       "GCP_PRICING_API_KEY",
     );
   });
+
   it("keeps dispatch permission isolated and preview PR/issue writes disabled", () => {
-    const workflow = parse(readFileSync(".github/workflows/refresh-pricing.yml", "utf8"));
-    const refresh = workflow.jobs.refresh;
+    const workflow = refreshWorkflow();
+    const jobs = workflow.jobs as Record<string, WorkflowJob>;
     expect(workflow.concurrency["cancel-in-progress"]).toBe(false);
     expect(workflow.on.workflow_dispatch.inputs.preview.default).toBe(true);
-    expect(refresh["runs-on"]).toBe("ubuntu-24.04");
-    for (const name of [
-      "Mint app token",
-      "Open pricing refresh PR",
-      "File issue on refresh failure",
+    expect(jobs.refresh["runs-on"]).toBe("ubuntu-24.04");
+    // Each step that writes a pull request or an issue lives in a job that a
+    // preview skips, and none of them is left in the refresh job.
+    for (const [jobName, stepName] of [
+      ["deliver", "Mint app token"],
+      ["deliver", "Open pricing refresh PR"],
+      ["report-failure", "File issue on refresh failure"],
     ]) {
-      const step = refresh.steps.find((s: { name: string }) => s.name === name);
-      expect(step.if).toContain("!inputs.preview");
+      expect(stepNames(jobs[jobName])).toContain(stepName);
+      expect(jobs[jobName].if).toContain("!inputs.preview");
+      expect(stepNames(jobs.refresh)).not.toContain(stepName);
     }
-    expect(workflow.jobs["dispatch-fallback-ci"].permissions).toEqual({ actions: "write" });
+    expect(jobs["dispatch-fallback-ci"].permissions).toEqual({ actions: "write" });
     expect(workflow.permissions.actions).toBeUndefined();
-    expect(workflow.jobs["dispatch-fallback-ci"].if).toContain("always()");
-    expect(workflow.jobs["dispatch-fallback-ci"].steps[0].run).toContain("Approve and run");
-    expect(workflow.jobs["dispatch-fallback-ci"].steps[0].run).toContain(
+    expect(jobs["dispatch-fallback-ci"].if).toContain("always()");
+    expect(jobs["dispatch-fallback-ci"].steps[0].run).toContain("Approve and run");
+    expect(jobs["dispatch-fallback-ci"].steps[0].run).toContain(
       "It does not approve a pending PR-event run",
     );
   });
+
+  it("grants read access by default and each job only what it does", () => {
+    const workflow = refreshWorkflow();
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(
+      Object.fromEntries(
+        Object.entries(workflow.jobs as Record<string, WorkflowJob>).map(([name, job]) => [
+          name,
+          job.permissions,
+        ]),
+      ),
+    ).toEqual({
+      refresh: { contents: "read" },
+      deliver: { contents: "write", "pull-requests": "write" },
+      "report-failure": { issues: "write" },
+      "dispatch-fallback-ci": { actions: "write" },
+    });
+  });
+
+  it("keeps the job that installs dependencies and calls providers read-only", () => {
+    const refresh: WorkflowJob = refreshWorkflow().jobs.refresh;
+    expect(refresh.permissions).toEqual({ contents: "read" });
+    const checkouts = refresh.steps.filter((s) => s.uses?.startsWith("actions/checkout@"));
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0].with?.["persist-credentials"]).toBe(false);
+    const text = JSON.stringify(refresh);
+    for (const credential of ["PRICING_BOT", "github.token", "GITHUB_TOKEN", "app-token"]) {
+      expect(text).not.toContain(credential);
+    }
+    expect([...text.matchAll(/secrets\.(\w+)/g)].map((match) => match[1])).toEqual([
+      "GCP_PRICING_API_KEY",
+    ]);
+  });
+
+  it("keeps the job and step names the recovery controller reads", () => {
+    const jobs = refreshWorkflow().jobs as Record<string, WorkflowJob>;
+    // A job without a display name is reported under its key, "refresh".
+    expect(jobs.refresh.name).toBeUndefined();
+    expect(jobs["dispatch-fallback-ci"].name).toBe("Dispatch CI for fallback PR");
+    const names = stepNames(jobs.refresh);
+    // The probe must fail before checkout or any write.
+    expect(names[0]).toBe("Exercise recovery boundary");
+    expect(names).toContain("Run pricing refresh (write mode)");
+    expect(names).toContain("Retain refresh evidence");
+    expect(names).toContain("Fail job if refresh failed");
+    const step = (name: string) => jobs.refresh.steps.find((s) => s.name === name);
+    expect(step("Retain refresh evidence")?.if).toBe("always()");
+    expect(step("Fail job if refresh failed")?.if).toContain("!cancelled()");
+  });
+
+  it("delivers from a job that can write but runs no project code", () => {
+    const workflow = refreshWorkflow();
+    const jobs = workflow.jobs as Record<string, WorkflowJob>;
+    const deliver = jobs.deliver;
+    expect(deliver.name).toBe("Open pricing refresh PR");
+    expect([deliver.needs].flat()).toEqual(["refresh"]);
+    expect(deliver.permissions).toEqual({ contents: "write", "pull-requests": "write" });
+    const condition = flat(deliver.if);
+    for (const part of [
+      "always()",
+      "!inputs.preview",
+      "needs.refresh.outputs.changed == 'true'",
+      "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
+    ]) {
+      expect(condition).toContain(part);
+    }
+    for (const step of deliver.steps) {
+      expect(step.run ?? "").not.toMatch(/\b(npm|npx|node|tsx)\b/);
+      expect(step.uses ?? "").not.toContain("actions/setup-node");
+    }
+    // The App key reaches this job and no other.
+    for (const [name, job] of Object.entries(jobs)) {
+      expect(JSON.stringify(job).includes("PRICING_BOT_PRIVATE_KEY")).toBe(name === "deliver");
+    }
+    expect(
+      deliver.steps
+        .filter((s) => JSON.stringify(s).includes("PRICING_BOT_PRIVATE_KEY"))
+        .map((s) => s.name),
+    ).toEqual(["Mint app token"]);
+    const open = deliver.steps.find((s) => s.name === "Open pricing refresh PR");
+    expect(open?.with?.branch).toBe("bot/pricing-refresh");
+    expect(open?.with?.token).toBe("${{ steps.app-token.outputs.token || github.token }}");
+  });
+
+  it("applies only regular files from the artifact, and only into the refreshed directories", () => {
+    const jobs = refreshWorkflow().jobs as Record<string, WorkflowJob>;
+    const run = jobs.deliver.steps.find((s) => s.name === "Apply generated files")?.run ?? "";
+    expect(run).toContain("set -euo pipefail");
+    expect(run).toContain(
+      "for dir in src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing; do",
+    );
+    expect(run).toContain('if [ -L "$out/$dir" ] || [ ! -d "$out/$dir" ]; then');
+    expect(run).toContain('if [ -n "$(find "$out/$dir" ! -type f ! -type d -print -quit)" ]; then');
+    expect(run).toContain('contains something that is not a regular file"; exit 1');
+    // The refresh writes no dotfiles, so a hidden name (.git, .gitattributes)
+    // anywhere under a refreshed directory stops the job before it is copied.
+    expect(run).toContain(
+      `if [ -n "$(find "$out/$dir" -mindepth 1 -name '.*' -print -quit)" ]; then`,
+    );
+    expect(run).toContain('contains a hidden file or directory"; exit 1');
+    expect(run.indexOf("-name '.*'")).toBeLessThan(run.indexOf("cp -R"));
+    const stage = jobs.refresh.steps.find((s) => s.name === "Stage generated files")?.run ?? "";
+    expect(stage).toContain('if [ ! -f "$path" ] || [ -L "$path" ]; then');
+  });
+
+  it("files the failure issue from its own job with issues write only", () => {
+    const job: WorkflowJob = refreshWorkflow().jobs["report-failure"];
+    // A refresh whose pull request could not be opened has delivered nothing,
+    // so a failed deliver job files the issue as well.
+    expect([job.needs].flat()).toEqual(["refresh", "deliver"]);
+    expect(job.permissions).toEqual({ issues: "write" });
+    const condition = flat(job.if);
+    expect(condition).toContain("always()");
+    expect(condition).toContain("!cancelled()");
+    expect(condition).toContain("!inputs.preview");
+    expect(condition).toContain(
+      "(needs.refresh.result == 'failure' || needs.deliver.result == 'failure')",
+    );
+    expect(stepNames(job)).toEqual(["File issue on refresh failure"]);
+  });
+
+  it("names the generated artifact once, in the refresh job, so deliver can be re-run alone", () => {
+    const jobs = refreshWorkflow().jobs as Record<string, WorkflowJob>;
+    expect(jobs.refresh.outputs?.artifact).toBe("${{ steps.stage.outputs.artifact }}");
+    const stage = jobs.refresh.steps.find((s) => s.id === "stage");
+    expect(stage?.name).toBe("Stage generated files");
+    expect(stage?.run).toContain(
+      'echo "artifact=pricing-refresh-generated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"',
+    );
+    const upload = jobs.refresh.steps.find((s) => s.name === "Upload generated files");
+    expect(upload?.with?.name).toBe("${{ steps.stage.outputs.artifact }}");
+    expect(upload?.with?.["include-hidden-files"]).toBe(false);
+    const download = jobs.deliver.steps.find((s) => s.name === "Download generated files");
+    expect(download?.with?.name).toBe("${{ needs.refresh.outputs.artifact }}");
+    // A re-run of deliver alone has a new attempt number; it must not pick the name.
+    expect(JSON.stringify(jobs.deliver)).not.toContain("run_attempt");
+  });
+
+  it("dispatches fallback CI only for previews and pull requests opened without the App", () => {
+    const job: WorkflowJob = refreshWorkflow().jobs["dispatch-fallback-ci"];
+    expect([job.needs].flat()).toEqual(["refresh", "deliver"]);
+    const condition = flat(job.if);
+    expect(condition).toContain("always()");
+    expect(condition).toContain("needs.refresh.outputs.exit != ''");
+    expect(condition).toContain("needs.deliver.outputs.app != 'true'");
+  });
+
   it("runs recovery with trusted code, no PR credentials and a single run scope", () => {
     const workflow = parse(readFileSync(".github/workflows/refresh-pricing-recovery.yml", "utf8"));
     expect(workflow.on.workflow_run.workflows).toEqual(["Refresh Pricing"]);
