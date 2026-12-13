@@ -449,6 +449,33 @@ export function mergeDecision(facts, { repository, defaultBranch, now = Date.now
   );
   if (reasons.length > 0) return { action: "none", reasons, ...identity };
 
+  // GitHub is asked only for pull-request runs of the CI workflow on this head.
+  // A record that cannot be placed (no commit id, event, workflow path, run id
+  // or start time, or an empty one) could be the newest run with a different
+  // result, so it is not set aside: nothing is decided, not even a catch-up,
+  // from a list that contains one. The start time has to be written the way
+  // GitHub writes it: Date.parse also reads "1" and "2026" as dates, and those
+  // would sort a newer run as older.
+  const listed = Array.isArray(ciRuns) ? ciRuns : [];
+  const unplaced = listed.some(
+    (run) =>
+      typeof run?.head_sha !== "string" ||
+      !COMMIT.test(run.head_sha) ||
+      typeof run?.event !== "string" ||
+      run.event === "" ||
+      typeof run?.path !== "string" ||
+      run.path === "" ||
+      !Number.isSafeInteger(run?.id) ||
+      !Number.isFinite(instantMs(run?.created_at)),
+  );
+  if (unplaced) {
+    return {
+      action: "none",
+      reasons: ["a CI run listed for this head is missing the fields that identify it"],
+      ...identity,
+    };
+  }
+
   if (comparison.behind_by > 0) {
     // Protection requires the branch to be current, and a merge cannot be
     // judged against a base it has not seen. Catch up, then decide again when
@@ -470,30 +497,6 @@ export function mergeDecision(facts, { repository, defaultBranch, now = Date.now
 
   // Protection checks this again at merge time. Asking first keeps a pull
   // request whose CI is still running from being reported as a failed merge.
-  // The request already asks for pull-request runs of the CI workflow on this
-  // head. A record that cannot be placed (no commit, event, workflow path, run
-  // id or start time) could be the newest run with a different result, so it
-  // is not set aside: nothing is decided from a list that contains one. The
-  // start time has to be written the way GitHub writes it: Date.parse also
-  // reads "1" and "2026" as dates, and those would sort a newer run as older.
-  const listed = Array.isArray(ciRuns) ? ciRuns : [];
-  const unplaced = listed.some(
-    (run) =>
-      typeof run?.head_sha !== "string" ||
-      typeof run?.event !== "string" ||
-      typeof run?.path !== "string" ||
-      !Number.isSafeInteger(run?.id) ||
-      typeof run?.created_at !== "string" ||
-      !INSTANT.test(run.created_at) ||
-      !Number.isFinite(Date.parse(run.created_at)),
-  );
-  if (unplaced) {
-    return {
-      action: "none",
-      reasons: ["a CI run listed for this head is missing the fields that identify it"],
-      ...identity,
-    };
-  }
   const runs = listed
     .filter(
       (run) =>

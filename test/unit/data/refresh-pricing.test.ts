@@ -1392,21 +1392,23 @@ describe("AWS bulk CSV columns", () => {
     });
 
     it("takes a changed price written with ten decimals", async () => {
-      // 0.634 is not the bundled price of the first size in either table.
-      expect(EC2_BASE_PRICES[EC2_SKU]).not.toBe(0.634);
-      expect(RDS_BASE_PRICES[RDS_SKU]).not.toBe(0.634);
+      // Derived from whatever the tables hold today, so a real price change
+      // to these sizes cannot make this test fail and block its own delivery.
+      const other = (price: number) => Number((price + 0.6219).toFixed(4));
+      const ec2Price = other(EC2_BASE_PRICES[EC2_SKU]!);
+      const rdsPrice = other(RDS_BASE_PRICES[RDS_SKU]!);
       const ec2 = ec2Rows().map((row) =>
-        row["Instance Type"] === EC2_SKU ? { ...row, PricePerUnit: "0.6340000000" } : row,
+        row["Instance Type"] === EC2_SKU ? { ...row, PricePerUnit: perUnit(ec2Price) } : row,
       );
       const rds = rdsRows().map((row) =>
-        row["Instance Type"] === RDS_SKU ? { ...row, PricePerUnit: "0.6340000000" } : row,
+        row["Instance Type"] === RDS_SKU ? { ...row, PricePerUnit: perUnit(rdsPrice) } : row,
       );
       awsServes({ ec2: ec2Csv(ec2), rds: rdsCsv(rds) });
       await run();
       expect(receipts()).toEqual([{ ...CLEAN, changed: 2 }]);
       const table = written("src/pricing/aws/fallback-data.ts")[0];
-      expect(table).toContain(`  ${JSON.stringify(EC2_SKU)}: 0.634,`);
-      expect(table).toContain(`  ${JSON.stringify(RDS_SKU)}: 0.634,`);
+      expect(table).toContain(`  ${JSON.stringify(EC2_SKU)}: ${ec2Price},`);
+      expect(table).toContain(`  ${JSON.stringify(RDS_SKU)}: ${rdsPrice},`);
     });
 
     // A cheaper row that is not an hourly USD price must not stand in for one.

@@ -1505,6 +1505,11 @@ describe("refresh merge decision", () => {
       ["no head_sha", { head_sha: undefined }],
       ["a null head_sha", { head_sha: null }],
       ["a head_sha that is a number", { head_sha: 1 }],
+      ["an empty head_sha", { head_sha: "" }],
+      ["a head_sha that is not a commit id", { head_sha: "main" }],
+      ["an empty event", { event: "" }],
+      ["an empty path", { path: "" }],
+      ["a created_at on a day that does not exist", { created_at: "2026-02-30T10:00:00Z" }],
       ["no event", { event: undefined }],
       ["a null event", { event: null }],
       ["an event that is a list", { event: ["pull_request"] }],
@@ -2286,6 +2291,17 @@ describe("refresh merge decision behind the default branch", () => {
         action: "update",
         reasons: ["the branch is 2 commit(s) behind main"],
         ...at(updates),
+      });
+    }
+  });
+
+  it("does not catch up from a CI list holding a run that cannot be placed", () => {
+    for (const change of [{ path: "" }, { head_sha: undefined }, { created_at: "2026" }]) {
+      const ciRuns = [ciRun(), ciRun({ id: 49200000002, conclusion: "failure", ...change })];
+      expect(mergeDecision(behind(0, { ciRuns }), scope)).toEqual({
+        action: "none",
+        reasons: ["a CI run listed for this head is missing the fields that identify it"],
+        ...at(0),
       });
     }
   });

@@ -137,8 +137,8 @@ next to the App token. It merges only when every condition in
 `scripts/refresh-merge.mjs` holds:
 
 - The pricing App opened the pull request, it is the only open one from
-  `bot/pricing-refresh` in this repository, it targets main and it is not a
-  draft.
+  `bot/pricing-refresh` to main in this repository and it is not a draft. A
+  pull request from that branch to any other branch is not looked at.
 - The branch is one refresh commit followed only by catch-up merges of main,
   each made on top of the commit before it. A commit of any other kind leaves
   the pull request for the owner.
@@ -199,7 +199,7 @@ next to the App token. It merges only when every condition in
   repository, branch, head commit, event and workflow are checked. Every CI
   run GitHub lists for the head must name its commit, event, workflow file,
   run id and start time: a run that lacks one could be the newest, so the pull
-  request waits. Branch protection's required `ci` check is the final check.
+  request waits and is not caught up either. Branch protection's required `ci` check is the final check.
 - The branch is current with main. When it is behind, the controller updates
   the branch and decides again when CI finishes on the new head. It does this
   at most twice; after that the pull request waits for the next refresh to
@@ -320,8 +320,9 @@ To exercise the deployed recovery path without PR or issue writes:
    `run-id` and `retry=true`. The controller verifies the exact commit, the
    named probe annotation and that every later step of the `refresh` job was
    skipped, except `Retain refresh evidence` and `Fail job if refresh failed`,
-   which may run after the probe. It reads that job only; in a preview the
-   delivery and issue jobs are skipped by their own conditions.
+   which may run after the probe. Those are the only steps it inspects. It also
+   reads the conclusion of the fallback dispatch job; in a preview the delivery
+   and issue jobs are skipped by their own conditions.
 3. Inspect its diagnostic artifact, the second refresh attempt and the
    downstream CI run. The second attempt performs full provider retrieval,
    validation, build and tests. It cannot receive another automatic retry.
