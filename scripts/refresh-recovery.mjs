@@ -2,11 +2,16 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PREVIEW_RUN_TITLE } from "./latest-refresh-run.mjs";
+
+// GitHub reports a run's run-name in `name` as well as `display_title`, so a
+// preview dispatch of this workflow is named with the preview title.
+const REFRESH_RUN_NAMES = ["Refresh Pricing", PREVIEW_RUN_TITLE];
 
 // Provider failures are not acquisition failures. Retry only when GitHub
 // proves that a hosted runner never executed the job.
 export function recoveryDecision(run, jobs, annotations, { repository, defaultBranch, manualSha }) {
-  if (run.name !== "Refresh Pricing" || run.head_repository?.full_name !== repository) {
+  if (!REFRESH_RUN_NAMES.includes(run.name) || run.head_repository?.full_name !== repository) {
     return { retry: false, reason: "not this repository's pricing workflow" };
   }
   if (run.status !== "completed" || !["failure", "cancelled"].includes(run.conclusion)) {

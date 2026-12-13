@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { recoveryDecision, recover } from "../../../scripts/refresh-recovery.mjs";
+import { PREVIEW_RUN_TITLE } from "../../../scripts/latest-refresh-run.mjs";
 
 const writes = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async (original) => ({
@@ -97,6 +98,14 @@ describe("refresh recovery policy", () => {
     const probeAnnotation = [{ title: "Refresh recovery probe", message: "preview" }];
     expect(
       recoveryDecision(preview, probeJobs, probeAnnotation, { ...scope, manualSha: "abc" }).retry,
+    ).toBe(true);
+    // GitHub reports the run-name in `name`. Observed on run 49078405511: a
+    // preview dispatch arrives named "Refresh Pricing (preview)".
+    expect(
+      recoveryDecision({ ...preview, name: PREVIEW_RUN_TITLE }, probeJobs, probeAnnotation, {
+        ...scope,
+        manualSha: "abc",
+      }).retry,
     ).toBe(true);
     expect(
       recoveryDecision(preview, probeJobs, probeAnnotation, { ...scope, manualSha: "other" }).retry,

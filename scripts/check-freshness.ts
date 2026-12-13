@@ -148,7 +148,7 @@ export function evaluateProvider(
     return {
       ...base,
       status: "STALE",
-      reason: `the refresh loop has not completed in ${verifiedAge}d (limit ${threshold}d)`,
+      reason: `committed verification is ${verifiedAge}d old (limit ${threshold}d)`,
     };
   }
 
@@ -236,10 +236,11 @@ function main(): void {
     process.stderr.write(
       `${stale.length} provider(s) failed the freshness gate:\n` +
         stale.map((r) => `  ${r.provider}: ${r.reason ?? "stale"}\n`).join("") +
-        `\nA stale 'verified' age means the refresh loop has stopped working - check the\n` +
-        `Refresh Pricing workflow. A stale 'vintage' age means the loop is running but the\n` +
-        `source has frozen, or the dataset is curated and the curation is overdue. Either\n` +
-        `way the fix is to refresh the data, not to raise the threshold.\n`,
+        `\nA stale 'verified' age means no refresh has reached this branch in that time:\n` +
+        `either the Refresh Pricing workflow is not completing, or its pull request has\n` +
+        `not been merged. Check both. A stale 'vintage' age means the loop is running but\n` +
+        `the source has frozen, or the dataset is curated and the curation is overdue.\n` +
+        `Either way the fix is to refresh the data, not to raise the threshold.\n`,
     );
     process.exit(1);
   }

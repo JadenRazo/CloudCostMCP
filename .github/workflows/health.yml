@@ -42,6 +42,7 @@ jobs:
       issues: write
       actions: read
       checks: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -87,7 +88,23 @@ jobs:
         run: |
           set +e
           npm audit --audit-level=high --omit=dev 2>&1 | tee advisories.txt
-          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          code=${PIPESTATUS[0]}
+          # npm audit exits 1 for an advisory and also when the registry's
+          # audit endpoint fails. Only a report that parsed and counted can say
+          # which, and the difference matters: reporting an outage as an
+          # advisory sends the owner after a fix that does not exist and hides
+          # the change when a real advisory arrives the next day.
+          if [ "$code" != "0" ]; then
+            npm audit --omit=dev --json > audit.json 2>/dev/null
+            found=$(jq -r '.metadata.vulnerabilities | (.high + .critical)' audit.json 2>/dev/null)
+            case "$found" in
+              ''|*[!0-9]*|0)
+                echo "npm audit exited $code without a countable high or critical finding; the result is unknown" | tee -a advisories.txt
+                code=2 ;;
+              *) code=1 ;;
+            esac
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
       # The refresh loop's own liveness, asked of the API rather than inferred
       # from a committed date. `last_updated` is data vintage; whether the
@@ -159,6 +176,24 @@ jobs:
                       echo "code=1" >> "$GITHUB_OUTPUT" ;;
           esac
 
+      # A refresh that runs is not a refresh that lands. The run above ends by
+      # opening a pull request; from 2026-10-12 that pull request sat unmerged
+      # for nine weekly cycles while the liveness check passed every day, and
+      # the first signal was the 21-day freshness gate blaming the workflow.
+      - name: Refreshed pricing is reaching the default branch
+        id: delivery
+        # The liveness step above runs under `set -e`. Without a status
+        # function here an early exit there would skip this step and report
+        # delivery as failing without ever having asked.
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set +e
+          node scripts/refresh-delivery.mjs 2>&1 | tee delivery.txt
+          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
       - name: Report
         # `always() &&` is load-bearing: a step `if:` with no status function
         # gets an implicit success() prepended, which is exactly how the refresh
@@ -173,15 +208,38 @@ jobs:
           DRIFT: ${{ steps.drift.outputs.code }}
           ADVISORIES: ${{ steps.advisories.outputs.code }}
           LOOP: ${{ steps.loop.outputs.code }}
+          DELIVERY: ${{ steps.delivery.outputs.code }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           verdict() { [ "${1:-2}" = "0" ] && echo "ok" || echo "FAILING"; }
 
           unhealthy=0
-          for c in "$FRESHNESS" "$SMOKE" "$DRIFT" "$ADVISORIES" "$LOOP"; do
+          for c in "$FRESHNESS" "$SMOKE" "$DRIFT" "$ADVISORIES" "$LOOP" "$DELIVERY"; do
             [ "${c:-2}" = "0" ] || unhealthy=1
           done
+
+          # --force makes this idempotent, and makes it work at all: `gh issue
+          # create --label` fails outright against a label that does not exist,
+          # which is why every alarm this repo has ever filed landed unlabelled.
+          gh label create health \
+            --color D93F0B \
+            --description "Automated: something outside this commit is wrong" \
+            --force
+
+          existing=$(gh issue list --label health --state open --limit 1 --json number --jq '.[0].number // empty')
+
+          # Rewriting the issue body notifies nobody: issue #60 was edited daily
+          # for seven weeks and produced one notification, on the day it was
+          # opened. health-report.mjs reads the state recorded in the previous
+          # body and writes a comment whenever the failing set changes, and
+          # weekly while it stays red. A comment does notify.
+          if [ -n "$existing" ]; then
+            gh issue view "$existing" --json body --jq '.body' > previous.md
+            node scripts/health-report.mjs previous.md
+          else
+            node scripts/health-report.mjs
+          fi
 
           {
             echo "This issue is rewritten in place on every run and closed automatically"
@@ -195,29 +253,30 @@ jobs:
             echo "| Live pricing drift | $(verdict "$DRIFT") | Returned prices remain inside reviewed ranges |"
             echo "| Production advisories | $(verdict "$ADVISORIES") | Nothing shipped has a known high/critical CVE |"
             echo "| Refresh loop liveness | $(verdict "$LOOP") | The weekly refresh is actually firing |"
+            echo "| Refresh delivery | $(verdict "$DELIVERY") | Refreshed pricing is merged within 8 days |"
             echo
             echo "Last checked: $(date -u '+%Y-%m-%d %H:%M UTC') - [run log]($RUN_URL)"
             echo
-            for f in freshness.txt smoke.txt drift.txt advisories.txt loop.txt; do
+            for f in freshness.txt smoke.txt drift.txt advisories.txt loop.txt delivery.txt; do
               if [ -f "$f" ]; then
                 echo "<details><summary>$f</summary>"; echo; echo '```'
                 tail -40 "$f"; echo '```'; echo; echo "</details>"; echo
               fi
             done
+            cat health-marker.txt
           } > body.md
-
-          # --force makes this idempotent, and makes it work at all: `gh issue
-          # create --label` fails outright against a label that does not exist,
-          # which is why every alarm this repo has ever filed landed unlabelled.
-          gh label create health \
-            --color D93F0B \
-            --description "Automated: something outside this commit is wrong" \
-            --force
-
-          existing=$(gh issue list --label health --state open --limit 1 --json number --jq '.[0].number // empty')
 
           if [ "$unhealthy" = "1" ]; then
             if [ -n "$existing" ]; then
+              # Comment first. body.md carries the date of the last reminder,
+              # so writing it before the comment is posted would record a
+              # notification that was never sent and silence the next seven
+              # days. If the edit fails after the comment, the worst case is a
+              # repeated comment.
+              if [ -s health-comment.md ]; then
+                gh issue comment "$existing" --body-file health-comment.md
+                echo "commented on issue #$existing"
+              fi
               gh issue edit "$existing" --body-file body.md
               echo "updated issue #$existing"
             else
@@ -243,6 +302,7 @@ jobs:
           DRIFT: ${{ steps.drift.outputs.code }}
           ADVISORIES: ${{ steps.advisories.outputs.code }}
           LOOP: ${{ steps.loop.outputs.code }}
+          DELIVERY: ${{ steps.delivery.outputs.code }}
         run: |
           set -euo pipefail
           rc=0
@@ -251,4 +311,5 @@ jobs:
           [ "${DRIFT:-2}" = "0" ]      || { echo "::error::a live provider price left its reviewed range"; rc=1; }
           [ "${ADVISORIES:-2}" = "0" ] || { echo "::error::high or critical advisory in production dependencies"; rc=1; }
           [ "${LOOP:-2}" = "0" ]       || { echo "::error::the weekly pricing refresh has not run recently, or its last run failed"; rc=1; }
+          [ "${DELIVERY:-2}" = "0" ]   || { echo "::error::a pricing refresh pull request has waited more than 8 days, or delivery could not be determined"; rc=1; }
           exit $rc

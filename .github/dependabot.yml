@@ -1,0 +1,22 @@
+version: 2
+
+# Security updates only. open-pull-requests-limit: 0 turns version updates off;
+# Dependabot security updates have their own fixed limit and still open.
+#
+# Health fails on any high or critical advisory in production dependencies.
+# From May to December 2026 nothing proposed the fixes, so each one waited for
+# someone to notice a red run and patch the lockfile by hand. The group below
+# collects every fix available at the time into one pull request, because main
+# requires branches to be up to date and separate pull requests would have to
+# be rebased and merged one after another.
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
