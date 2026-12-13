@@ -112,14 +112,17 @@ export function catalogMapping(sku: CatalogSku, rules: MappingRule[]): string | 
   return undefined;
 }
 
-// Google documents the latest price as effective within the last 12 hours. In
-// practice every SKU carries a daily 08:00Z stamp that is published some hours
-// later, so between 08:00Z and that publication the newest stamp is already
-// more than a day old. The limit here was 24 hours, which failed the refresh
-// and the Health smoke test in that window: on 2026-12-13 the catalog still
-// served the 2026-12-12T08:00:00Z stamp at 12:28Z, 28 hours old, having passed
-// at 06:54Z. 48 hours covers one late daily stamp. A catalog that has stopped
-// updating still fails within two days. Never substitute our clock for its date.
+// Google documents the latest price as effective within the last 12 hours. The
+// stamps recorded by this repository's refreshes are daily ones at midnight
+// Pacific time (2026-10-07T07:00Z, 2026-12-07T08:00Z, 2026-12-12T08:00Z), and
+// the next one is published some hours after its own time. Until it is, the
+// newest stamp is more than a day old. The limit here was 24 hours, which
+// failed the refresh and the Health smoke test in that window: on 2026-12-13
+// the catalog passed at 06:54Z, failed from 08:25Z and still served the
+// 2026-12-12T08:00Z stamp at 12:28Z, 28 hours old; the new stamp was there by
+// 12:39Z. Both workflows are scheduled just after 12:00Z. 48 hours covers one
+// late daily stamp, and a catalog that has stopped updating still fails within
+// two days. Never substitute our clock for its date.
 export const MAX_CURRENT_PRICE_AGE_MS = 48 * 3_600_000;
 
 /** Return USD per usage unit, excluding free allowance just as gcosts does. */

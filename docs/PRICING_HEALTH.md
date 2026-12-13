@@ -294,10 +294,12 @@ written. Such an entry would otherwise be copied forward unchecked under each
 new verification date.
 
 A catalog price counts as current when its effective time is no more than 48
-hours old and not in the future. Google stamps prices daily at 08:00 UTC and
-publishes the stamp some hours later, so a healthy catalog is often more than a
-day behind in the hours after 08:00. A catalog that has stopped updating fails
-the refresh and the daily smoke step within two days.
+hours old and not in the future. The stamps recorded so far are daily, at
+midnight Pacific time (08:00 UTC in winter, 07:00 in summer), and each is
+published some hours after its own time: on 2026-12-13 the new one appeared
+between 12:28 and 12:39 UTC. In those hours a healthy catalog is more than a
+day behind. A catalog that has stopped updating fails the refresh and the daily
+smoke step within two days.
 
 Inspect `sources` for provider effective time, completed retrieval, page/SKU
 counts and hashes. `generated_at` records successful snapshot generation;
