@@ -931,22 +931,30 @@ async function azureQuery(filter: string): Promise<AzurePriceItem[]> {
 
 /**
  * Convert a fallback table key (e.g. standard_d2s_v5) to the ARM SKU name
- * Azure's API expects (Standard_D2s_v5). Azure SKU names are case-insensitive
- * at the API but the API still filters exact strings, so we preserve the
- * canonical mixed case.
+ * Azure's API expects (Standard_D2s_v5). The API filters armSkuName as an
+ * exact, case-sensitive string: a name in the wrong case is not an error, it
+ * is an empty result.
+ *
+ * That is what happened to the two GPU sizes. This function used to produce
+ * Standard_Nc4as_t4_v3, Azure answered with zero items every week from October
+ * 2026, and because 46 of 48 sizes still cleared the coverage floor the two
+ * prices were kept and stamped as verified without ever being compared. The
+ * canonical names are Standard_NC4as_T4_v3 and Standard_NC8as_T4_v3.
  */
-function vmKeyToArmSku(key: string): string {
-  // standard_d2s_v5 -> Standard_D2s_v5
-  // Rules: leading token is always "Standard"; version tokens (v<digit>,
-  // t<digit>) stay lowercase; the family token upper-cases the first letter
-  // but preserves size-suffix letters (e.g. d2s, nc4as). This matches Azure's
-  // armSkuName casing exactly.
+export function vmKeyToArmSku(key: string): string {
+  // standard_d2s_v5      -> Standard_D2s_v5
+  // standard_nc4as_t4_v3 -> Standard_NC4as_T4_v3
   return key
     .split("_")
     .map((part, i) => {
       if (i === 0) return "Standard";
       if (/^v\d+$/.test(part)) return part; // version suffix: v3, v5, v6
-      if (/^t\d+$/.test(part)) return part; // GPU tier suffix: t4
+      // Accelerator segment between the size and the version: T4, A10.
+      if (/^[a-z]\d+$/.test(part)) return part.toUpperCase();
+      // GPU families are two capitals (NC, ND, NG, NP, NV). Other families
+      // capitalise the first letter only, and a second letter there is a
+      // lower-case sub-family (Eb8as), so this cannot be applied to all.
+      if (/^n[cdgpv]\d/.test(part)) return part.slice(0, 2).toUpperCase() + part.slice(2);
       return part.charAt(0).toUpperCase() + part.slice(1);
     })
     .join("_");

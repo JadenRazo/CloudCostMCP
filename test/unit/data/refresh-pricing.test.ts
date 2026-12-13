@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import compute from "../../../data/gcp-pricing/compute-engine.json" with { type: "json" };
 import multipliers from "../../../data/region-price-multipliers.json" with { type: "json" };
 import { EC2_BASE_PRICES, RDS_BASE_PRICES } from "../../../src/pricing/aws/fallback-data.js";
+import { VM_BASE_PRICES } from "../../../src/pricing/azure/fallback-data.js";
+import { vmKeyToArmSku } from "../../../scripts/refresh-pricing.js";
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -63,6 +66,111 @@ for (const section of [gcp.compute.storage, gcp.storage.bucket]) {
     entry.cost = Object.fromEntries(regions.map((region) => [region, { month: 0.1 }]));
   }
 }
+
+// Every bundled Azure size under the exact armSkuName the Retail Prices API
+// files it under. The API compares that name case-sensitively and answers a
+// name in the wrong case with an empty list, not an error.
+const ARM_SKU_NAMES: Record<string, string> = {
+  standard_b1s: "Standard_B1s",
+  standard_b1ms: "Standard_B1ms",
+  standard_b2s: "Standard_B2s",
+  standard_b2ms: "Standard_B2ms",
+  standard_b4ms: "Standard_B4ms",
+  standard_b8ms: "Standard_B8ms",
+  standard_b12ms: "Standard_B12ms",
+  standard_b16ms: "Standard_B16ms",
+  standard_d2s_v4: "Standard_D2s_v4",
+  standard_d4s_v4: "Standard_D4s_v4",
+  standard_d8s_v4: "Standard_D8s_v4",
+  standard_d2s_v5: "Standard_D2s_v5",
+  standard_d4s_v5: "Standard_D4s_v5",
+  standard_d8s_v5: "Standard_D8s_v5",
+  standard_d16s_v5: "Standard_D16s_v5",
+  standard_d32s_v5: "Standard_D32s_v5",
+  standard_d2ds_v5: "Standard_D2ds_v5",
+  standard_d4ds_v5: "Standard_D4ds_v5",
+  standard_d8ds_v5: "Standard_D8ds_v5",
+  standard_d2ps_v5: "Standard_D2ps_v5",
+  standard_d4ps_v5: "Standard_D4ps_v5",
+  standard_e2s_v5: "Standard_E2s_v5",
+  standard_e4s_v5: "Standard_E4s_v5",
+  standard_e8s_v5: "Standard_E8s_v5",
+  standard_e16s_v5: "Standard_E16s_v5",
+  standard_e32s_v5: "Standard_E32s_v5",
+  standard_e2ds_v5: "Standard_E2ds_v5",
+  standard_e4ds_v5: "Standard_E4ds_v5",
+  standard_f2s_v2: "Standard_F2s_v2",
+  standard_f4s_v2: "Standard_F4s_v2",
+  standard_f8s_v2: "Standard_F8s_v2",
+  standard_f16s_v2: "Standard_F16s_v2",
+  standard_f32s_v2: "Standard_F32s_v2",
+  standard_l8s_v3: "Standard_L8s_v3",
+  standard_l16s_v3: "Standard_L16s_v3",
+  standard_nc4as_t4_v3: "Standard_NC4as_T4_v3",
+  standard_nc8as_t4_v3: "Standard_NC8as_T4_v3",
+  standard_e2ps_v5: "Standard_E2ps_v5",
+  standard_e4ps_v5: "Standard_E4ps_v5",
+  standard_e8ps_v5: "Standard_E8ps_v5",
+  standard_d2s_v6: "Standard_D2s_v6",
+  standard_d4s_v6: "Standard_D4s_v6",
+  standard_d8s_v6: "Standard_D8s_v6",
+  standard_d16s_v6: "Standard_D16s_v6",
+  standard_e2s_v6: "Standard_E2s_v6",
+  standard_e4s_v6: "Standard_E4s_v6",
+  standard_e8s_v6: "Standard_E8s_v6",
+  standard_e16s_v6: "Standard_E16s_v6",
+};
+
+// The mapping before the GPU names were corrected. Every other size must keep
+// the name it had.
+function previousArmSku(key: string): string {
+  return key
+    .split("_")
+    .map((part, i) => {
+      if (i === 0) return "Standard";
+      if (/^v\d+$/.test(part) || /^t\d+$/.test(part)) return part;
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join("_");
+}
+
+const GPU_SIZES = ["standard_nc4as_t4_v3", "standard_nc8as_t4_v3"];
+
+describe("Azure size names", () => {
+  it("covers every bundled size", () => {
+    expect(Object.keys(ARM_SKU_NAMES).sort()).toEqual(Object.keys(VM_BASE_PRICES).sort());
+  });
+
+  it.each(Object.entries(ARM_SKU_NAMES))("requests %s as %s", (key, name) => {
+    expect(vmKeyToArmSku(key)).toBe(name);
+  });
+
+  it("names the two GPU sizes as Azure does", () => {
+    expect(vmKeyToArmSku("standard_nc4as_t4_v3")).toBe("Standard_NC4as_T4_v3");
+    expect(vmKeyToArmSku("standard_nc8as_t4_v3")).toBe("Standard_NC8as_T4_v3");
+    expect(GPU_SIZES.map(previousArmSku)).toEqual(["Standard_Nc4as_t4_v3", "Standard_Nc8as_t4_v3"]);
+  });
+
+  it("starts every name with Standard_, keeps a lower-case version, and changes only case", () => {
+    for (const key of Object.keys(VM_BASE_PRICES)) {
+      const name = vmKeyToArmSku(key);
+      expect(name.startsWith("Standard_")).toBe(true);
+      expect(name.toLowerCase()).toBe(key);
+      const version = /_(v\d+)$/.exec(key)?.[1];
+      if (version) expect(name.endsWith(`_${version}`)).toBe(true);
+      expect(name).not.toMatch(/_V\d/);
+    }
+  });
+
+  it("keeps the previous name for every size that is not a GPU size", () => {
+    expect(vmKeyToArmSku("standard_d2s_v5")).toBe("Standard_D2s_v5");
+    expect(vmKeyToArmSku("standard_e8ps_v5")).toBe("Standard_E8ps_v5");
+    expect(vmKeyToArmSku("standard_b1ms")).toBe("Standard_B1ms");
+    const others = Object.keys(VM_BASE_PRICES).filter((key) => !GPU_SIZES.includes(key));
+    expect(others).toHaveLength(Object.keys(VM_BASE_PRICES).length - 2);
+    for (const key of others) expect(vmKeyToArmSku(key)).toBe(previousArmSku(key));
+  });
+});
 
 function awsCsv(rds = false): string {
   const prices = rds ? RDS_BASE_PRICES : EC2_BASE_PRICES;
@@ -276,6 +384,74 @@ describe("refresh receipt", () => {
     // verified, which is why the count has to travel with the delivery.
     expect(process.exitCode).toBe(0);
     expect(writesFor("aws")).toHaveLength(1);
+  });
+
+  // The exact body Azure returns for a size it does not know, which includes a
+  // known size named in the wrong case.
+  const AZURE_EMPTY =
+    '{"BillingCurrency":"USD","CustomerEntityId":"Default","CustomerEntityType":"Retail","Items":[],"NextPageLink":null,"Count":0}';
+  const armSkuName = (url: string) => /armSkuName eq '([^']*)'/.exec(decodeURIComponent(url))?.[1];
+  const azureRequests = () =>
+    mocks.fetch.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.startsWith("https://prices.azure.com/"))
+      .map(armSkuName);
+
+  // A stand-in for the Retail Prices API that, like the real one, answers only
+  // the names it was given, compared case-sensitively.
+  function azureKnows(names: string[]) {
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (!url.startsWith("https://prices.azure.com/")) return original(url);
+      return names.includes(armSkuName(url) ?? "") ? original(url) : new Response(AZURE_EMPTY);
+    });
+  }
+
+  it("confirms the two GPU prices now that they are requested by their exact names", async () => {
+    azureKnows(Object.values(ARM_SKU_NAMES));
+    await run();
+    expect(azureRequests()).toEqual(Object.values(ARM_SKU_NAMES));
+    expect(receipts()).toEqual([{ failures: 0, unverified: 0, unverified_skus: [] }]);
+    const emptySha = createHash("sha256").update(AZURE_EMPTY).digest("hex");
+    const sources = writesFor("azure")[0].sources as { url: string; sha256: string }[];
+    expect(sources).toHaveLength(Object.keys(VM_BASE_PRICES).length);
+    expect(sources.filter((source) => source.sha256 === emptySha)).toEqual([]);
+  });
+
+  it("kept and counted the two GPU prices while Azure answered them with an empty list", async () => {
+    // What the API did for the miscased names, reproduced on the corrected ones.
+    const gpu = GPU_SIZES.map((key) => ARM_SKU_NAMES[key]);
+    azureKnows(Object.values(ARM_SKU_NAMES).filter((name) => !gpu.includes(name)));
+    await run();
+    expect(receipts()).toEqual([
+      {
+        failures: 0,
+        unverified: 2,
+        unverified_skus: GPU_SIZES.map((key) => `Azure VMs: ${key}`),
+      },
+    ]);
+    // 46 of 48 clears the coverage floor: the run still succeeds and Azure is
+    // stamped, with the empty answer's digest as the receipt for both sizes.
+    expect(process.exitCode).toBe(0);
+    const emptySha = createHash("sha256").update(AZURE_EMPTY).digest("hex");
+    expect(emptySha).toBe("d05e6f94eecce83d548e0b39f3f76ef094c8653c0b9747f93828be4ad6134691");
+    const sources = writesFor("azure")[0].sources as { url: string; sha256: string }[];
+    expect(
+      sources
+        .filter((source) => source.sha256 === emptySha)
+        .map((source) => armSkuName(source.url)),
+    ).toEqual(gpu);
+  });
+
+  it("answers the old miscased names with the empty list, as Azure does", async () => {
+    azureKnows(Object.values(ARM_SKU_NAMES));
+    for (const key of GPU_SIZES) {
+      const filter = `armSkuName eq '${previousArmSku(key)}'`;
+      const response = await mocks.fetch(
+        `https://prices.azure.com/api/retail/prices?$filter=${encodeURIComponent(filter)}`,
+      );
+      expect(await response.text()).toBe(AZURE_EMPTY);
+    }
   });
 
   it("reports a provider failure", async () => {

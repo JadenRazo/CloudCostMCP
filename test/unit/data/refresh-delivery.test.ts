@@ -134,11 +134,21 @@ describe("refresh delivery decision", () => {
 });
 
 describe("refresh change description", () => {
-  it("reports verification metadata only when every file is provider metadata", () => {
-    expect(describeChange(metadataOnly)).toBe("verification metadata only, no price changed");
-    expect(describeChange(metadataOnly.slice(2))).toBe(
-      "verification metadata only, no price changed",
+  it("reports only metadata files when every file is named as provider metadata", () => {
+    expect(describeChange(metadataOnly)).toBe(
+      "only metadata files changed, no price table in the diff",
     );
+    expect(describeChange(metadataOnly.slice(2))).toBe(
+      "only metadata files changed, no price table in the diff",
+    );
+  });
+
+  it("goes by file names only and does not claim anything was verified", () => {
+    // A removed metadata file is still only a metadata file by name. Whether a
+    // change is a re-verification is for scripts/refresh-merge.mjs to judge.
+    const removed = [{ filename: "data/aws-pricing/metadata.json", status: "removed" }];
+    expect(describeChange(removed)).toBe("only metadata files changed, no price table in the diff");
+    expect(describeChange(metadataOnly)).not.toMatch(/verif/i);
   });
 
   it.each([
@@ -178,9 +188,11 @@ describe("refresh delivery API handoff", () => {
     expect(decision.waiting[0]).toMatchObject({
       number: 52,
       ageDays: 10,
-      change: "verification metadata only, no price changed",
+      change: "only metadata files changed, no price table in the diff",
     });
-    expect(decision.overdue[0].change).toBe("verification metadata only, no price changed");
+    expect(decision.overdue[0].change).toBe(
+      "only metadata files changed, no price table in the diff",
+    );
   });
 
   it("encodes the base branch and skips the file query when nothing is waiting", () => {
@@ -230,7 +242,7 @@ describe("refresh delivery wording", () => {
       .mockReturnValueOnce([pull(52, 3 * DAY_MS)])
       .mockReturnValueOnce(metadataOnly);
     expect(formatDelivery(fetchRefreshDelivery({ ...scope, api }))).toEqual([
-      "Pricing refresh #52 has been open 3d (limit 8d): verification metadata only, no price changed. " +
+      "Pricing refresh #52 has been open 3d (limit 8d): only metadata files changed, no price table in the diff. " +
         "https://github.com/JadenRazo/CloudCostMCP/pull/52",
     ]);
   });

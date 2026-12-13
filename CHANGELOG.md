@@ -27,11 +27,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Fixed
 
 - Add a Refresh delivery health check that fails once the `bot/pricing-refresh`
-  pull request has been open more than 8 days, naming it and whether it changes
-  prices or only verification metadata. Liveness had passed for seven weeks
+  pull request has been open more than 8 days, naming it and whether its diff
+  holds a price table or only metadata files. Liveness had passed for seven weeks
   while that pull request waited unmerged.
 - Comment on the health issue when the failing set changes and every 7 days
   while red. Preview refresh dispatches no longer count as liveness.
+- Request the Azure GPU sizes `Standard_NC4as_T4_v3` and
+  `Standard_NC8as_T4_v3` under their exact names. Since October 2026 the
+  refresh had asked for them under a miscased name, Azure returned no items,
+  and the two prices were kept and stamped verified without being compared.
+  Both values were confirmed unchanged against the live API. The first refresh
+  after this fix changes their source URLs in the Azure metadata, so its pull
+  request waits for a manual merge.
 
 ## [1.2.3] - 2026-10-08
 

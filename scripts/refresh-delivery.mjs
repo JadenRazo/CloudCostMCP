@@ -53,12 +53,14 @@ export function deliveryDecision(
   return { healthy: overdue.length === 0, maxOpenDays, waiting, overdue };
 }
 
-// Tells the owner what kind of review is waiting. It is a description for the
-// alarm, not a merge decision.
+// Tells the owner what kind of review is waiting. It goes by file names
+// alone: it is a description for the alarm, not a merge decision, and it does
+// not say that every provider was verified. scripts/refresh-merge.mjs makes
+// that judgement.
 export function describeChange(files) {
   if (!Array.isArray(files) || files.length === 0) return "changed files unknown";
   return files.every((file) => METADATA_FILE.test(file.filename))
-    ? "verification metadata only, no price changed"
+    ? "only metadata files changed, no price table in the diff"
     : "price tables changed, review the numbers";
 }
 

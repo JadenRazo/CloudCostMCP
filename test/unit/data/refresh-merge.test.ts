@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
@@ -18,6 +20,7 @@ import {
   METADATA_FILES,
   PRICING_INPUT_PREFIXES,
   apply,
+  confirmAndApply,
   deliveryStamp,
   evaluate,
   mergeDecision,
@@ -135,7 +138,18 @@ const azureSource = (sku: string) =>
   "https://prices.azure.com/api/retail/prices?$filter=serviceName%20eq%20'Virtual%20Machines'" +
   `%20and%20armRegionName%20eq%20'eastus'%20and%20priceType%20eq%20'Consumption'%20and%20armSkuName%20eq%20'${sku}'`;
 
-// Azure sources without a published effective date carry no source_vintage.
+// What the Retail Prices API returns for a size it does not know. It compares
+// armSkuName as an exact string, so a size named in the wrong case gets this
+// too. Its digest is the one the refresh recorded for the two GPU sizes from
+// October 2026, while it asked for them as Standard_Nc4as_t4_v3 and
+// Standard_Nc8as_t4_v3.
+const AZURE_EMPTY =
+  '{"BillingCurrency":"USD","CustomerEntityId":"Default","CustomerEntityType":"Retail","Items":[],"NextPageLink":null,"Count":0}';
+const AZURE_EMPTY_SHA = createHash("sha256").update(AZURE_EMPTY).digest("hex");
+
+// On a clean run every Azure size answers with a price, and the refresh
+// records that price's effective date as source_vintage. Only an empty answer
+// leaves a source without one.
 const azureBase: Metadata = {
   last_updated: "2026-12-08",
   last_verified: "2026-12-08",
@@ -148,9 +162,10 @@ const azureBase: Metadata = {
       source_vintage: "2025-10-01T00:00:00Z",
     },
     {
-      url: azureSource("Standard_Nc4as_t4_v3"),
+      url: azureSource("Standard_NC4as_T4_v3"),
       retrieved_at: "2026-12-08T02:10:22.909Z",
-      sha256: "d05e6f94eecce83d548e0b39f3f76ef094c8653c0b9747f93828be4ad6134691",
+      sha256: "4e7a1c9d3b6f02e85a1d7c4b9e3f6a0d2c8b5e1f7a4d9c3b6e0f2a8d5c1b7e94",
+      source_vintage: "2024-11-01T00:00:00Z",
     },
   ],
   refresh_policy: "automated",
@@ -257,6 +272,43 @@ describe("metadata re-verification rules", () => {
     ["gcp", gcpBase, gcpHead],
   ])("accepts a genuine %s re-verification", (_label, base, head) => {
     expect(metadataChangeProblems(base, head, { now: NOW })).toEqual([]);
+  });
+
+  it("describes a clean Azure run: every size answered under its exact name", () => {
+    expect(AZURE_EMPTY_SHA).toBe(
+      "d05e6f94eecce83d548e0b39f3f76ef094c8653c0b9747f93828be4ad6134691",
+    );
+    for (const meta of [azureBase, azureHead]) {
+      for (const source of meta.sources) {
+        expect(source.sha256).not.toBe(AZURE_EMPTY_SHA);
+        expect(source).toHaveProperty("source_vintage");
+        expect(String(source.url)).toMatch(/armSkuName%20eq%20'Standard_(B1s|NC4as_T4_v3)'$/);
+      }
+    }
+  });
+
+  it("leaves the first refresh after the Azure size names were corrected for the owner", () => {
+    // Main still records the miscased request and the empty answer it got.
+    const before = changed(azureBase, (m) => {
+      m.sources[1] = {
+        url: azureSource("Standard_Nc4as_t4_v3"),
+        retrieved_at: "2026-12-08T02:10:22.909Z",
+        sha256: AZURE_EMPTY_SHA,
+      };
+    });
+    expect(metadataChangeProblems(before, azureHead, { now: NOW })).toEqual([
+      "sources[1] keys changed",
+      "sources[1].url changed",
+    ]);
+  });
+
+  it("accepts a source that carries no source_vintage at either commit", () => {
+    const strip = (m: Metadata) => {
+      delete m.sources[0].source_vintage;
+    };
+    expect(
+      metadataChangeProblems(changed(awsBase, strip), changed(awsHead, strip), { now: NOW }),
+    ).toEqual([]);
   });
 
   it("accepts GCP page and SKU counts that move while the bundled price count stays", () => {
@@ -824,6 +876,8 @@ function ciRun(change: Json = {}): Json {
     event: "pull_request",
     head_sha: HEAD_SHA,
     head_branch: REFRESH_BRANCH,
+    head_repository: { full_name: REPOSITORY },
+    pull_requests: [{ number: 64, head: { ref: REFRESH_BRANCH }, base: { ref: "main" } }],
     status: "completed",
     conclusion: "success",
     created_at: CI_CREATED,
@@ -935,6 +989,8 @@ const identity = {
   headSha: HEAD_SHA,
   baseSha: BASE_SHA,
   author: APP_LOGIN,
+  refreshRunId: RUN_ID,
+  refreshRunAttempt: 1,
 };
 
 const MERGES = [MERGE1_SHA, MERGE2_SHA, MERGE3_SHA];
@@ -1284,10 +1340,76 @@ describe("refresh merge decision", () => {
         ciRun(),
       ],
     ],
+    ["the newest CI run was on another branch", [ciRun({ head_branch: "feature/x" })]],
+    [
+      "the newest CI run came from a fork",
+      [ciRun({ head_repository: { full_name: "someone/CloudCostMCP" } })],
+    ],
+    ["the newest CI run names no head repository", [ciRun({ head_repository: undefined })]],
+    [
+      "the newest CI run belongs to another pull request",
+      [ciRun({ pull_requests: [{ number: 65, base: { ref: "main" } }] })],
+    ],
+    [
+      "the newest CI run belongs to this number against another base",
+      [ciRun({ pull_requests: [{ number: 64, base: { ref: "release" } }] })],
+    ],
+    [
+      "a newer passing run from another branch follows a failure on this one",
+      [
+        ciRun({ conclusion: "failure" }),
+        ciRun({ id: 49200000002, head_branch: "feature/x", created_at: "2026-12-14T12:50:00Z" }),
+      ],
+    ],
+    [
+      "a candidate run has an unparseable created_at",
+      [
+        ciRun({ id: 49200000002, created_at: "2026-12-14T12:50:00Z" }),
+        ciRun({ conclusion: "failure", created_at: "yesterday" }),
+      ],
+    ],
+    ["the only run has no created_at", [ciRun({ created_at: undefined })]],
   ])("does not merge when %s", (_label, ciRuns) => {
     expect(mergeDecision(facts({ ciRuns }), scope)).toEqual({
       action: "none",
       reasons: ["pull-request CI has not succeeded on this head"],
+      ...identity,
+    });
+  });
+
+  it.each<[string, Json[]]>([
+    ["lists no pull requests", [ciRun({ pull_requests: [] })]],
+    ["has no pull request list", [ciRun({ pull_requests: undefined })]],
+    [
+      "lists this pull request among others",
+      [
+        ciRun({
+          pull_requests: [
+            { number: 70, base: { ref: "main" } },
+            { number: 64, base: { ref: "main" } },
+          ],
+        }),
+      ],
+    ],
+    [
+      "is this pull request's, after an older run from a fork",
+      [
+        ciRun({
+          id: 49200000000,
+          head_repository: { full_name: "someone/CloudCostMCP" },
+          created_at: "2026-12-14T12:41:58Z",
+        }),
+        ciRun(),
+      ],
+    ],
+    [
+      "is this pull request's, beside a dispatched run with no usable created_at",
+      [ciRun(), ciRun({ id: 49200000003, event: "workflow_dispatch", created_at: "never" })],
+    ],
+  ])("merges when the newest pull-request CI run %s", (_label, ciRuns) => {
+    expect(mergeDecision(facts({ ciRuns }), scope)).toEqual({
+      action: "merge",
+      reasons: [],
       ...identity,
     });
   });
@@ -1554,7 +1676,12 @@ describe("refresh merge decision: run binding", () => {
       commits: [deliveryCommit({ message: refreshMessage(trailers(run)) })],
       refreshRun: refreshRun({ runAttempt }),
     });
-    expect(mergeDecision(input, scope)).toEqual({ action: "merge", reasons: [], ...identity });
+    expect(mergeDecision(input, scope)).toEqual({
+      action: "merge",
+      reasons: [],
+      ...identity,
+      refreshRunAttempt: runAttempt,
+    });
   });
 
   it.each<[string, unknown]>([
@@ -1717,7 +1844,13 @@ describe("refresh merge decision: pricing inputs on main", () => {
     facts({ inputDrift: drift({ status: "ahead", ahead_by: 1, files }) });
 
   it("names the paths a refresh reads", () => {
-    expect(PRICING_INPUT_PREFIXES).toEqual(["src/pricing/", "data/"]);
+    expect(PRICING_INPUT_PREFIXES).toEqual([
+      "src/pricing/",
+      "data/",
+      "scripts/gcp/",
+      "scripts/refresh-pricing.ts",
+      "src/data/",
+    ]);
   });
 
   it("merges when main changed only files the refresh does not read", () => {
@@ -1727,6 +1860,9 @@ describe("refresh merge decision: pricing inputs on main", () => {
       ".github/workflows/ci.yml",
       "src/tools/x.ts",
       "README.md",
+      "scripts/refresh-merge.mjs",
+      "scripts/latest-refresh-run.mjs",
+      "scripts/gcp-notes.md",
     ].map(modified);
     expect(mergeDecision(withDrift(files), scope)).toEqual({
       action: "merge",
@@ -1745,6 +1881,12 @@ describe("refresh merge decision: pricing inputs on main", () => {
       "data/gcp-pricing/compute-engine.json",
     ],
     ["a metadata file", [modified(AWS)], 1, AWS],
+    [
+      "a source URL the refresh imports",
+      [modified("src/data/pricing-sources.ts")],
+      1,
+      "src/data/pricing-sources.ts",
+    ],
     [
       "a fallback table",
       [modified("src/pricing/aws/fallback-data.ts")],
@@ -1791,6 +1933,36 @@ describe("refresh merge decision: pricing inputs on main", () => {
       2,
       "src/pricing/azure/fallback-data.ts",
     ],
+    [
+      "the GCP machine mapping",
+      [modified("scripts/gcp/mapping.csv")],
+      1,
+      "scripts/gcp/mapping.csv",
+    ],
+    [
+      "the GCP machine definitions",
+      [modified("scripts/gcp/machines.json")],
+      1,
+      "scripts/gcp/machines.json",
+    ],
+    [
+      "the refresh script",
+      [modified("scripts/refresh-pricing.ts")],
+      1,
+      "scripts/refresh-pricing.ts",
+    ],
+    [
+      "a rename out of scripts/gcp/",
+      [
+        {
+          filename: "scripts/archive/mapping.csv",
+          previous_filename: "scripts/gcp/mapping.csv",
+          status: "renamed",
+        },
+      ],
+      1,
+      "scripts/gcp/mapping.csv",
+    ],
   ])("refuses when main changed %s after the refresh read it", (_label, files, count, first) => {
     expect(mergeDecision(withDrift(files), scope).reasons).toEqual([drifted(count, first)]);
   });
@@ -1809,6 +1981,11 @@ describe("refresh merge decision: pricing inputs on main", () => {
     ["behind_by is missing", facts({ inputDrift: drift({ behind_by: undefined }) })],
     ["the run names no commit", facts({ refreshRun: refreshRun({ headSha: undefined }) })],
     ["the run names a short commit id", facts({ refreshRun: refreshRun({ headSha: "9a3f6c2" }) })],
+    ["an entry has no filename", withDrift([{ status: "modified" }])],
+    ["an entry has an empty filename", withDrift([modified("docs/a.md"), modified("")])],
+    ["an entry has a numeric filename", withDrift([{ filename: 42, status: "modified" }])],
+    ["an entry is null", withDrift([modified("docs/a.md"), null])],
+    ["an entry is a bare string", withDrift(["data/aws-pricing/metadata.json"])],
   ])("refuses when %s", (_label, input) => {
     expect(mergeDecision(input, scope).reasons).toEqual([UNLISTED]);
   });
@@ -2101,10 +2278,10 @@ function scheduledRun(change: Json = {}): Json {
   };
 }
 
-function githubApi(overrides: Record<string, unknown> = {}) {
+function apiResponses(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   // The list endpoint reports neither the commit count nor the changed files.
   const { commits: _commits, changed_files: _changed, ...listed } = pullRequest();
-  const responses: Record<string, unknown> = {
+  return {
     [PULLS_PATH]: [listed],
     [`${repo}/pulls/64`]: pullRequest(),
     [`${repo}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: BASE_SHA } },
@@ -2127,7 +2304,11 @@ function githubApi(overrides: Record<string, unknown> = {}) {
     [contentsPath(GCP, HEAD_SHA)]: encoded(gcpHead),
     ...overrides,
   };
-  return vi.fn((path: string) => {
+}
+
+function githubApi(overrides: Record<string, unknown> = {}) {
+  const responses = apiResponses(overrides);
+  return vi.fn((path: string, _method?: unknown, _fields?: Json) => {
     if (!(path in responses)) throw new Error(`unexpected API request ${path}`);
     const response = responses[path];
     if (response instanceof Error) throw response;
@@ -2203,6 +2384,7 @@ describe("refresh merge evaluation through the API", () => {
       action: "merge",
       reasons: [],
       ...identity,
+      refreshRunAttempt: 2,
     });
     const other = githubApi({
       [RUNS_PATH]: [{ workflow_runs: [scheduledRun({ id: RUN_ID + 1 })] }],
@@ -2318,7 +2500,6 @@ describe("refresh merge evaluation through the API", () => {
     ["a size of zero", { ...encoded(awsHead), size: 0 }],
     ["invalid JSON", fileEntry("{not json")],
     ["a JSON array", encoded([awsHead])],
-    ["a failed request", new Error("HTTP 404: Not Found")],
     ["a repeated key", fileEntry(canonical(awsHead).replace("{\n", '{\n  "sku_count": 143,\n'))],
     ["compact one-line JSON", fileEntry(JSON.stringify(awsHead) + "\n")],
     ["no final newline", fileEntry(JSON.stringify(awsHead, null, 2))],
@@ -2341,6 +2522,38 @@ describe("refresh merge evaluation through the API", () => {
       ...identity,
     });
   });
+
+  it.each([
+    ["the head", HEAD_SHA],
+    ["the base", BASE_SHA],
+  ])("throws when a metadata file at %s cannot be read", (_label, sha) => {
+    const api = githubApi({ [contentsPath(AZURE, sha)]: new Error("HTTP 404: Not Found") });
+    expect(() => evaluate({ ...scope, api })).toThrow("HTTP 404: Not Found");
+  });
+
+  it.each(["added", "removed", "renamed"])(
+    "does not read a metadata file the comparison lists as %s, and refuses it",
+    (status) => {
+      const files = [modified(AWS), { filename: AZURE, status }, modified(GCP)];
+      // A read of the Azure file would throw.
+      const api = githubApi({
+        [COMPARE_PATH]: comparison({ files }),
+        [contentsPath(AZURE, BASE_SHA)]: new Error("HTTP 404: Not Found"),
+        [contentsPath(AZURE, HEAD_SHA)]: new Error("HTTP 404: Not Found"),
+      });
+      expect(evaluate({ ...scope, api })).toEqual({
+        action: "none",
+        reasons: [`${AZURE} was ${status}, not modified`],
+        ...identity,
+      });
+      expect(api.mock.calls.filter(([path]) => String(path).includes("/contents/"))).toEqual([
+        [contentsPath(AWS, BASE_SHA)],
+        [contentsPath(AWS, HEAD_SHA)],
+        [contentsPath(GCP, BASE_SHA)],
+        [contentsPath(GCP, HEAD_SHA)],
+      ]);
+    },
+  );
 
   it("reads the base commit the same way", () => {
     const repeated = canonical(gcpBase).replace("{\n", '{\n  "currency": "EUR",\n');
@@ -2545,9 +2758,209 @@ describe("refresh merge application", () => {
   });
 });
 
+// The apply step does not act on the decision the evaluate step recorded. It
+// decides again from scratch and acts only when every part of the answer is
+// the same.
+describe("refresh merge confirmation before acting", () => {
+  const PULL = `${repo}/pulls/64`;
+  const MAIN_REF = `${repo}/git/ref/heads/main`;
+  const MERGE_BODY = {
+    sha: HEAD_SHA,
+    merge_method: "squash",
+    commit_title: "chore(pricing): weekly fallback refresh (#64)",
+  };
+  const writes = {
+    [`${PULL}/merge`]: {
+      sha: MERGED_SHA,
+      merged: true,
+      message: "Pull Request successfully merged",
+    },
+    [`${PULL}/update-branch`]: { message: "Updating pull request branch." },
+  };
+  // Main moved one commit, in a file the refresh does not read.
+  const mainMoved = {
+    [MAIN_REF]: { ref: "refs/heads/main", object: { sha: MAIN1_SHA } },
+    [`${repo}/compare/${MAIN1_SHA}...${HEAD_SHA}?per_page=100`]: comparison({ behind_by: 1 }),
+    [`${repo}/compare/${BASE_SHA}...${MAIN1_SHA}?per_page=100`]: drift({
+      status: "ahead",
+      ahead_by: 1,
+      files: [modified("docs/a.md")],
+    }),
+    [contentsPath(AWS, MAIN1_SHA)]: encoded(awsBase),
+    [contentsPath(AZURE, MAIN1_SHA)]: encoded(azureBase),
+    [contentsPath(GCP, MAIN1_SHA)]: encoded(gcpBase),
+  };
+  // A commit pushed over the refresh commit after the first evaluation.
+  const {
+    commits: _c,
+    changed_files: _f,
+    ...movedListing
+  } = pullRequest({
+    head: headAt(OTHER_SHA),
+  });
+  const headMoved = {
+    [PULLS_PATH]: [movedListing],
+    [PULL]: pullRequest({ head: headAt(OTHER_SHA) }),
+    [`${repo}/compare/${BASE_SHA}...${OTHER_SHA}?per_page=100`]: comparison(),
+    [`${repo}/actions/workflows/ci.yml/runs?head_sha=${OTHER_SHA}&event=pull_request&per_page=100`]:
+      {
+        workflow_runs: [ciRun({ head_sha: OTHER_SHA })],
+      },
+    [contentsPath(AWS, OTHER_SHA)]: encoded(awsHead),
+    [contentsPath(AZURE, OTHER_SHA)]: encoded(azureHead),
+    [contentsPath(GCP, OTHER_SHA)]: encoded(gcpHead),
+  };
+  // Another App holds the pull request and pushed the same branch.
+  const otherApp = { login: "other-app[bot]", type: "Bot" };
+  const { commits: _c2, changed_files: _f2, ...otherListing } = pullRequest({ user: otherApp });
+  const authorChanged = {
+    [PULLS_PATH]: [otherListing],
+    [PULL]: pullRequest({ user: otherApp }),
+    [ACTIVITY_PATH]: [deliveryPush({ actor: { login: "other-app[bot]" } })],
+  };
+
+  const decide = (overrides: Record<string, unknown> = {}) =>
+    JSON.parse(JSON.stringify(evaluate({ ...scope, api: githubApi({ ...writes, ...overrides }) })));
+  const confirm = (decision: unknown, api: ReturnType<typeof vi.fn>, appSlug = APP_SLUG) =>
+    confirmAndApply({
+      decision,
+      repository: REPOSITORY,
+      defaultBranch: "main",
+      appSlug,
+      api,
+      now: NOW,
+    });
+  const writesMade = (api: ReturnType<typeof vi.fn>) =>
+    api.mock.calls.filter(([, method]) => method !== undefined && method !== true);
+
+  it("decides again and then merges, with exactly one write", () => {
+    const decision = decide();
+    expect(decision).toMatchObject({ action: "merge", refreshRunId: RUN_ID, refreshRunAttempt: 1 });
+    const reads = githubApi(writes);
+    evaluate({ ...scope, api: reads });
+    const api = githubApi(writes);
+    expect(confirm(decision, api)).toEqual({ applied: true, reason: `merged as ${MERGED_SHA}` });
+    const count = reads.mock.calls.length;
+    // The second evaluation makes every read the first one made, in order.
+    expect(api.mock.calls.slice(0, count)).toEqual(reads.mock.calls);
+    expect(api.mock.calls.slice(count)).toEqual([
+      [PULL],
+      [MAIN_REF],
+      [`${PULL}/merge`, "PUT", MERGE_BODY],
+    ]);
+    expect(writesMade(api)).toHaveLength(1);
+  });
+
+  it("decides again and then updates a branch that is behind, with exactly one write", () => {
+    const decision = decide(mainMoved);
+    expect(decision).toMatchObject({ action: "update", baseSha: MAIN1_SHA });
+    const api = githubApi({ ...writes, ...mainMoved });
+    expect(confirm(decision, api)).toEqual({ applied: true, reason: "branch update requested" });
+    expect(writesMade(api)).toEqual([
+      [`${PULL}/update-branch`, "PUT", { expected_head_sha: HEAD_SHA }],
+    ]);
+  });
+
+  it.each<[string, Record<string, unknown>, string, string]>([
+    [
+      "a newer refresh run succeeded",
+      {
+        [RUNS_PATH]: [
+          {
+            workflow_runs: [
+              scheduledRun(),
+              scheduledRun({
+                id: RUN_ID + 1,
+                created_at: "2026-12-14T12:50:00Z",
+                updated_at: "2026-12-14T12:58:00Z",
+              }),
+            ],
+          },
+        ],
+      },
+      "action, refreshRunId",
+      "none",
+    ],
+    [
+      "the refresh run has a new attempt",
+      { [RUNS_PATH]: [{ workflow_runs: [scheduledRun({ run_attempt: 2 })] }] },
+      "refreshRunAttempt",
+      "merge",
+    ],
+    [
+      "CI was re-run and now fails",
+      {
+        [CI_PATH]: {
+          workflow_runs: [
+            ciRun(),
+            ciRun({ id: 49200000002, conclusion: "failure", created_at: "2026-12-14T12:55:00Z" }),
+          ],
+        },
+      },
+      "action",
+      "none",
+    ],
+    ["the head moved", headMoved, "action, headSha", "none"],
+    ["main moved", mainMoved, "action, baseSha", "update"],
+    ["another App now holds the pull request", authorChanged, "author", "merge"],
+    [
+      "the pull request was closed",
+      { [PULLS_PATH]: [] },
+      "action, number, headSha, baseSha, author, refreshRunId, refreshRunAttempt",
+      "none",
+    ],
+  ])("does not act when %s", (_label, change, fields, action) => {
+    const decision = decide();
+    const api = githubApi({ ...writes, ...change });
+    expect(confirm(decision, api)).toEqual({
+      applied: false,
+      reason: `a second evaluation no longer agrees (${fields}): ${action}`,
+    });
+    expect(writesMade(api)).toEqual([]);
+  });
+
+  it("does not act on an update when the second evaluation would merge", () => {
+    const decision = decide(mainMoved);
+    const api = githubApi(writes);
+    expect(confirm(decision, api)).toEqual({
+      applied: false,
+      reason: "a second evaluation no longer agrees (action, baseSha): merge",
+    });
+    expect(writesMade(api)).toEqual([]);
+  });
+
+  it.each<[string, unknown]>([
+    ["none", { action: "none", reasons: ["no pricing refresh pull request is open"] }],
+    ["an unknown action", { ...identity, action: "close", reasons: [] }],
+    ["missing", undefined],
+    ["null", null],
+  ])("does nothing and reads nothing for a decision that is %s", (_label, decision) => {
+    const api = vi.fn();
+    expect(confirm(decision, api)).toEqual({ applied: false, reason: "nothing to do" });
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("still requires the App it holds to be the author", () => {
+    const api = githubApi(writes);
+    expect(confirm(decide(), api, "other-app")).toEqual({
+      applied: false,
+      reason: `the pull request author ${APP_LOGIN} is not other-app[bot]`,
+    });
+    expect(writesMade(api)).toEqual([]);
+  });
+
+  it("lets a failed read during the second evaluation reach the command", () => {
+    const api = githubApi({ ...writes, [ACTIVITY_PATH]: new Error("HTTP 502: Bad Gateway") });
+    expect(() => confirm(decide(), api)).toThrow("HTTP 502");
+    expect(writesMade(api)).toEqual([]);
+  });
+});
+
 // The command prints reasons that quote file names and logins taken from the
-// pull request, and records a failed request as its decision. Each case runs
-// the script with a PATH that holds no gh, so any API request fails.
+// pull request, and records a failed request as its decision. A case without
+// responses runs the script with a PATH that holds no gh, so any API request
+// fails. A case with responses puts a stand-in gh on the PATH that answers from
+// them and records each request with the token it was given.
 describe("refresh merge command", () => {
   const roots: string[] = [];
 
@@ -2555,52 +2968,104 @@ describe("refresh merge command", () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  function command(mode: string, receipt: unknown, env: Record<string, string> = {}) {
+  const PULL = `${repo}/pulls/64`;
+  const writes = {
+    [`${PULL}/merge`]: {
+      sha: MERGED_SHA,
+      merged: true,
+      message: "Pull Request successfully merged",
+    },
+  };
+  // gh runs a CommonJS file beside it with the node that runs these tests.
+  const ghLauncher = `#!/bin/sh\nexec '${process.execPath}' "$0.cjs" "$@"\n`;
+  const standInGh = [
+    'const fs = require("node:fs");',
+    'const path = require("node:path");',
+    "const dir = path.dirname(process.argv[1]);",
+    "const args = process.argv.slice(2);",
+    "const fields = {};",
+    "args.forEach((arg, i) => {",
+    '  if (arg !== "-f") return;',
+    '  const [key, ...rest] = args[i + 1].split("=");',
+    '  fields[key] = rest.join("=");',
+    "});",
+    "const call = {",
+    '  method: args[args.indexOf("--method") + 1],',
+    "  path: args[args.length - 1],",
+    "  token: process.env.GH_TOKEN ?? null,",
+    '  paginate: args.includes("--paginate"),',
+    "  fields,",
+    "};",
+    'fs.appendFileSync(path.join(dir, "calls.jsonl"), JSON.stringify(call) + "\\n");',
+    'const responses = JSON.parse(fs.readFileSync(path.join(dir, "responses.json"), "utf8"));',
+    "if (!(call.path in responses)) {",
+    '  process.stderr.write("gh: Not Found (HTTP 404)\\n");',
+    "  process.exit(1);",
+    "}",
+    "process.stdout.write(JSON.stringify(responses[call.path]));",
+    "",
+  ].join("\n");
+  type Call = {
+    method: string;
+    path: string;
+    token: string | null;
+    paginate: boolean;
+    fields: Json;
+  };
+
+  function command(
+    mode: string,
+    receipt: unknown,
+    env: Record<string, string> = {},
+    responses?: Record<string, unknown>,
+  ) {
     const root = mkdtempSync(join(tmpdir(), "refresh-merge-cli-"));
     roots.push(root);
     const summary = join(root, "summary.md");
     const output = join(root, "output");
     const decisionFile = join(root, "refresh-merge.json");
+    const calls = join(root, "calls.jsonl");
     if (receipt !== undefined) writeFileSync(decisionFile, JSON.stringify(receipt));
-    const result = spawnSync(process.execPath, [resolve("scripts/refresh-merge.mjs"), mode], {
-      cwd: root,
-      env: {
-        PATH: root,
-        GITHUB_REPOSITORY: REPOSITORY,
-        GITHUB_STEP_SUMMARY: summary,
-        GITHUB_OUTPUT: output,
-        ...env,
+    if (responses !== undefined) {
+      writeFileSync(join(root, "gh"), ghLauncher, { mode: 0o755 });
+      writeFileSync(join(root, "gh.cjs"), standInGh);
+      writeFileSync(join(root, "responses.json"), JSON.stringify(responses));
+    }
+    // The fixtures are dated; the command reads the same clock the tests use.
+    const clock = join(root, "clock.mjs");
+    writeFileSync(clock, `Date.now = () => ${NOW};\n`);
+    const script = resolve("scripts/refresh-merge.mjs");
+    const result = spawnSync(
+      process.execPath,
+      ["--import", pathToFileURL(clock).href, script, mode],
+      {
+        cwd: root,
+        env: {
+          PATH: root,
+          GITHUB_REPOSITORY: REPOSITORY,
+          GITHUB_STEP_SUMMARY: summary,
+          GITHUB_OUTPUT: output,
+          ...env,
+        },
+        encoding: "utf8",
       },
-      encoding: "utf8",
-    });
+    );
     const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
     return {
       result,
       summary: read(summary),
       output: read(output),
       receipt: JSON.parse(read(decisionFile) || "null"),
+      calls: read(calls)
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Call),
     };
   }
 
-  it("prints each line as printable ASCII with no workflow command in it", () => {
-    const author = "x\n::error title=forged::injected‮é ##[error]forged ###[warning]again";
-    const run = command("apply", {
-      decision: { ...identity, action: "merge", reasons: [], author },
-    });
-    const line =
-      "Not applied: the pull request author x?::error title=forged::injected?? " +
-      "# #[error]forged ## #[warning]again is not the pricing App[bot]";
-    expect(run.result.stderr).toBe("");
-    expect(run.result.status).toBe(1);
-    expect(run.result.stdout).toBe(line + "\n");
-    expect(run.summary).toBe(line + "\n");
-    expect(run.result.stdout).not.toContain("##[");
-    expect(run.result.stdout.split("\n").some((l) => l.trimStart().startsWith("::"))).toBe(false);
-    expect(run.receipt).toMatchObject({
-      applied: false,
-      reason: `the pull request author ${author} is not the pricing App[bot]`,
-    });
-  });
+  // The decision the evaluate step records for the fixture pull request.
+  const recorded = () => JSON.parse(JSON.stringify(evaluate({ ...scope, api: githubApi() })));
+  const reads = (calls: Call[]) => calls.filter((call) => call.method === "GET");
 
   it("records a failed evaluation as a decision to do nothing, and fails the step", () => {
     const run = command("evaluate", undefined, { DEFAULT_BRANCH: "main" });
@@ -2617,7 +3082,7 @@ describe("refresh merge command", () => {
     expect(run.summary).toBe(run.result.stdout);
   });
 
-  it("records a failed request while applying, and fails the step", () => {
+  it("records a failed request while deciding again, and fails the step", () => {
     const decision = { ...identity, action: "merge", reasons: [] };
     const run = command(
       "apply",
@@ -2629,6 +3094,145 @@ describe("refresh merge command", () => {
     expect(run.receipt).toEqual({ decision, applied: false, reason });
     expect(run.result.stdout).toBe(`Not applied: ${reason}\n`);
     expect(run.output).toBe("");
+  });
+
+  it("prints each line as printable ASCII with no workflow command in it", () => {
+    const name = "x\n::error title=forged::injected‮é ##[error]forged ###[warning]again";
+    const run = command(
+      "evaluate",
+      undefined,
+      { DEFAULT_BRANCH: "main", GH_TOKEN: "read-token" },
+      apiResponses({ [COMPARE_PATH]: comparison({ files: [...metadataFiles(), modified(name)] }) }),
+    );
+    const lines = [
+      `Pricing refresh pull request: https://github.com/${REPOSITORY}/pull/64; decision: none`,
+      "- x?::error title=forged::injected?? # #[error]forged ## #[warning]again is not verification metadata",
+      `- ${DISAGREE}`,
+    ];
+    expect(run.result.stderr).toBe("");
+    expect(run.result.status).toBe(0);
+    expect(run.result.stdout).toBe(lines.join("\n") + "\n");
+    expect(run.summary).toBe(run.result.stdout);
+    expect(run.result.stdout).not.toContain("##[");
+    expect(run.result.stdout.split("\n").some((l) => l.trimStart().startsWith("::"))).toBe(false);
+    expect(run.receipt.decision.reasons).toEqual([
+      `${name} is not verification metadata`,
+      DISAGREE,
+    ]);
+  });
+
+  it("evaluates with the read token only, even when an App token is present", () => {
+    const run = command(
+      "evaluate",
+      undefined,
+      { DEFAULT_BRANCH: "main", GH_TOKEN: "read-token", APP_TOKEN: "app-token" },
+      apiResponses(),
+    );
+    expect(run.result.stderr).toBe("");
+    expect(run.result.status).toBe(0);
+    expect(run.output).toBe("action=merge\n");
+    expect(run.receipt).toEqual({ decision: recorded(), applied: false });
+    expect(run.calls.length).toBeGreaterThan(0);
+    for (const call of run.calls)
+      expect(call).toMatchObject({ method: "GET", token: "read-token" });
+    expect(run.calls.filter((call) => call.paginate).map((call) => call.path)).toEqual([RUNS_PATH]);
+  });
+
+  it("decides again with the read token and makes the one write with the App token", () => {
+    const decision = recorded();
+    const run = command(
+      "apply",
+      { decision, applied: false },
+      { APP_SLUG, DEFAULT_BRANCH: "main", GH_TOKEN: "read-token", APP_TOKEN: "app-token" },
+      apiResponses(writes),
+    );
+    expect(run.result.stderr).toBe("");
+    expect(run.result.status).toBe(0);
+    expect(run.result.stdout).toBe(`Applied: merged as ${MERGED_SHA}\n`);
+    expect(run.receipt).toEqual({ decision, applied: true, reason: `merged as ${MERGED_SHA}` });
+    expect(run.calls.filter((call) => call.method !== "GET")).toEqual([
+      {
+        method: "PUT",
+        path: `${PULL}/merge`,
+        token: "app-token",
+        paginate: false,
+        fields: {
+          sha: HEAD_SHA,
+          merge_method: "squash",
+          commit_title: "chore(pricing): weekly fallback refresh (#64)",
+        },
+      },
+    ]);
+    expect(run.calls.at(-1)?.method).toBe("PUT");
+    for (const call of reads(run.calls)) expect(call.token).toBe("read-token");
+    // Every read of the evaluation is made again, then the pull request and main once more.
+    const evaluation = githubApi();
+    evaluate({ ...scope, api: evaluation });
+    expect(reads(run.calls).map((call) => call.path)).toEqual([
+      ...evaluation.mock.calls.map(([path]) => path),
+      PULL,
+      `${repo}/git/ref/heads/main`,
+    ]);
+  });
+
+  it("refuses to write without an App token, after deciding again", () => {
+    const decision = recorded();
+    const run = command(
+      "apply",
+      { decision, applied: false },
+      { APP_SLUG, DEFAULT_BRANCH: "main", GH_TOKEN: "read-token" },
+      apiResponses(writes),
+    );
+    const reason = "request failed: no App token for a write request";
+    expect(run.result.status).toBe(1);
+    expect(run.receipt).toEqual({ decision, applied: false, reason });
+    expect(run.result.stdout).toBe(`Not applied: ${reason}\n`);
+    expect(run.calls.length).toBeGreaterThan(0);
+    for (const call of run.calls)
+      expect(call).toMatchObject({ method: "GET", token: "read-token" });
+  });
+
+  it("does not write when the second evaluation disagrees with the recorded one", () => {
+    const decision = recorded();
+    const failedLater = {
+      workflow_runs: [
+        ciRun(),
+        ciRun({ id: 49200000002, conclusion: "failure", created_at: "2026-12-14T12:55:00Z" }),
+      ],
+    };
+    const run = command(
+      "apply",
+      { decision, applied: false },
+      { APP_SLUG, DEFAULT_BRANCH: "main", GH_TOKEN: "read-token", APP_TOKEN: "app-token" },
+      apiResponses({ ...writes, [CI_PATH]: failedLater }),
+    );
+    const reason = "a second evaluation no longer agrees (action): none";
+    expect(run.result.status).toBe(1);
+    expect(run.receipt).toEqual({ decision, applied: false, reason });
+    for (const call of run.calls)
+      expect(call).toMatchObject({ method: "GET", token: "read-token" });
+  });
+
+  it("fails the evaluation when a metadata file cannot be read", () => {
+    const responses = apiResponses();
+    delete responses[contentsPath(AWS, HEAD_SHA)];
+    const run = command(
+      "evaluate",
+      undefined,
+      { DEFAULT_BRANCH: "main", GH_TOKEN: "read-token" },
+      responses,
+    );
+    expect(run.result.status).toBe(1);
+    expect(run.output).toBe("action=none\n");
+    expect(run.receipt).toEqual({
+      decision: {
+        action: "none",
+        reasons: [
+          `evaluation failed: Command failed: gh api --method GET ${contentsPath(AWS, HEAD_SHA)}`,
+        ],
+      },
+      applied: false,
+    });
   });
 });
 
@@ -2676,9 +3280,11 @@ describe("merge controller workflow contract", () => {
       expect(step.uses ?? "").not.toContain("setup-node");
     }
     expect(steps.filter((s) => s.run).map((s) => s.run)).toEqual([
+      steps[0].run,
       "node scripts/refresh-merge.mjs evaluate",
       "node scripts/refresh-merge.mjs apply",
     ]);
+    expect(steps[0].name).toBe("Require the exact default branch");
   });
 
   it("restricts the job to the default branch and the two events that can change the answer", () => {
@@ -2728,16 +3334,21 @@ describe("merge controller workflow contract", () => {
     ).toEqual(["app-token"]);
   });
 
-  it("gives the App token to the apply step alone, and only after it was minted", () => {
+  it("gives the App token to the apply step alone, beside the read-only token it reads with", () => {
     expect(applyStep?.if).toBe("steps.app-token.outcome == 'success'");
     expect(applyStep?.env).toEqual({
-      GH_TOKEN: "${{ steps.app-token.outputs.token }}",
+      GH_TOKEN: "${{ github.token }}",
+      APP_TOKEN: "${{ steps.app-token.outputs.token }}",
       APP_SLUG: "${{ steps.app-token.outputs.app-slug }}",
       DEFAULT_BRANCH: "${{ github.event.repository.default_branch }}",
     });
     expect(
       steps.filter((s) => JSON.stringify(s).includes("steps.app-token.outputs.token")),
     ).toEqual([applyStep]);
+    // No step reads with the App token.
+    for (const step of steps) {
+      expect([undefined, "${{ github.token }}"]).toContain(step.env?.GH_TOKEN);
+    }
   });
 
   it("keeps the decision as an artifact whatever happens", () => {
@@ -2757,6 +3368,58 @@ describe("merge controller workflow contract", () => {
       for (const ref of uses) expect(ref).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
     },
   );
+});
+
+// Expression equality in a workflow condition ignores case, so a job condition
+// alone accepts refs/heads/Main. Each job that can write starts with a step
+// that compares the exact ref in shell.
+describe("exact default branch step", () => {
+  const JOBS: [string, string, string][] = [
+    [".github/workflows/refresh-pricing-merge.yml", "merge", "actions/checkout@"],
+    [".github/workflows/refresh-pricing.yml", "deliver", "actions/create-github-app-token@"],
+  ];
+  const jobSteps = (path: string, job: string): Step[] =>
+    parse(readFileSync(path, "utf8")).jobs[job].steps;
+  const runStep = (script: string, ref: string) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      env: { PATH: "/usr/bin:/bin", GITHUB_REF: ref, DEFAULT_BRANCH: "main" },
+      encoding: "utf8",
+    });
+
+  it.each(JOBS)("is the first step of %s job %s, directly before %s", (path, job, next) => {
+    const steps = jobSteps(path, job);
+    expect(steps[0]).toMatchObject({
+      name: "Require the exact default branch",
+      env: { DEFAULT_BRANCH: "${{ github.event.repository.default_branch }}" },
+    });
+    expect(steps[0].if).toBeUndefined();
+    expect(steps[0].uses).toBeUndefined();
+    expect(steps.findIndex((s) => s.uses?.startsWith(next))).toBe(1);
+  });
+
+  it.each(JOBS)("in %s job %s, passes the exact default branch", (path, job) => {
+    const result = runStep(String(jobSteps(path, job)[0].run), "refs/heads/main");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("");
+  });
+
+  it.each(
+    JOBS.flatMap(([path, job]) =>
+      [
+        "refs/heads/Main",
+        "refs/heads/MAIN",
+        "refs/tags/main",
+        "refs/heads/release",
+        "refs/heads/main/next",
+        "refs/pull/64/merge",
+        "",
+      ].map((ref) => [path, job, ref]),
+    ),
+  )("in %s job %s, stops on the ref %j", (path, job, ref) => {
+    const result = runStep(String(jobSteps(path, job)[0].run), ref);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toMatch(/^::error::.* only from refs\/heads\/main, not /);
+  });
 });
 
 // The deliver job copies files that came from the job running third-party code.
@@ -3088,6 +3751,7 @@ describe("refresh workflow hand-off to the controller", () => {
         "Every provider refreshed, but a later step of the refresh job failed (the build, the tests, or staging the generated files).",
       deliver:
         "The providers refreshed, but the pull request could not be opened (deliver job: failure).",
+      both: "The pull request could not be opened either (deliver job: failure), so nothing from this run was delivered.",
     };
 
     // gh is replaced by a stand-in that records the body it is asked to post.
@@ -3133,29 +3797,41 @@ describe("refresh workflow hand-off to the controller", () => {
       });
     });
 
-    it.each<[string, Record<string, string>, keyof typeof messages, string]>([
+    it.each<[string, Record<string, string>, (keyof typeof messages)[], string]>([
       [
         "the refresh job failed before the script ran",
         { REFRESH_RESULT: "failure", REFRESH_EXIT: "", DELIVER_RESULT: "skipped" },
-        "before",
+        ["before"],
         "(step did not run)",
       ],
       [
         "a provider failed",
         { REFRESH_RESULT: "failure", REFRESH_EXIT: "1", DELIVER_RESULT: "success" },
-        "provider",
+        ["provider"],
         "1",
       ],
       [
         "a later step of the refresh job failed",
         { REFRESH_RESULT: "failure", REFRESH_EXIT: "0", DELIVER_RESULT: "skipped" },
-        "later",
+        ["later"],
         "0",
       ],
       [
         "only delivery failed",
         { REFRESH_RESULT: "success", REFRESH_EXIT: "0", DELIVER_RESULT: "failure" },
-        "deliver",
+        ["deliver"],
+        "0",
+      ],
+      [
+        "a provider failed and the pull request could not be opened",
+        { REFRESH_RESULT: "failure", REFRESH_EXIT: "1", DELIVER_RESULT: "failure" },
+        ["provider", "both"],
+        "1",
+      ],
+      [
+        "a later refresh step failed and the pull request could not be opened",
+        { REFRESH_RESULT: "failure", REFRESH_EXIT: "0", DELIVER_RESULT: "failure" },
+        ["later", "both"],
         "0",
       ],
     ])("says what failed when %s", (_label, env, expected, exit) => {
@@ -3163,9 +3839,12 @@ describe("refresh workflow hand-off to the controller", () => {
       expect(result.status).toBe(0);
       expect(body).toContain(`Refresh script exit code: \`${exit}\``);
       for (const [name, message] of Object.entries(messages)) {
-        if (name === expected) expect(body).toContain(message);
+        if (expected.includes(name as keyof typeof messages)) expect(body).toContain(message);
         else expect(body).not.toContain(message);
       }
+      // The sentence about delivery follows the one about the refresh.
+      const positions = expected.map((name) => body.indexOf(messages[name]));
+      expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     });
   });
 });

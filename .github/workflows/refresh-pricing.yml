@@ -220,6 +220,16 @@ jobs:
       branch: ${{ steps.pricing-pr.outputs.pull-request-branch }}
       app: ${{ steps.app-token.outcome == 'success' }}
     steps:
+      # The job condition compares refs without regard to case; git does not.
+      - name: Require the exact default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::pull requests are opened only from refs/heads/$DEFAULT_BRANCH, not $GITHUB_REF"
+            exit 1
+          fi
+
       # Mint a GitHub App installation token for the PR.
       #
       # Without this, create-pull-request falls back to GITHUB_TOKEN and pushes
@@ -384,6 +394,9 @@ jobs:
           else
             # The refresh itself was clean; say so instead of blaming a provider.
             body="$body"$'\n\n'"The providers refreshed, but the pull request could not be opened (deliver job: $DELIVER_RESULT). Re-run the failed job from the run page; the generated files are kept for 3 days."
+          fi
+          if [ "$REFRESH_RESULT" = "failure" ] && [ "$DELIVER_RESULT" = "failure" ]; then
+            body="$body"$'\n\n'"The pull request could not be opened either (deliver job: failure), so nothing from this run was delivered."
           fi
 
           existing=$(gh issue list --state open --search "\"Pricing refresh failed\" in:title" --json number --jq '.[0].number // empty')
