@@ -252,12 +252,17 @@ jobs:
 
           if [ "$unhealthy" = "1" ]; then
             if [ -n "$existing" ]; then
-              gh issue edit "$existing" --body-file body.md
-              echo "updated issue #$existing"
+              # Comment first. body.md carries the date of the last reminder,
+              # so writing it before the comment is posted would record a
+              # notification that was never sent and silence the next seven
+              # days. If the edit fails after the comment, the worst case is a
+              # repeated comment.
               if [ -s health-comment.md ]; then
                 gh issue comment "$existing" --body-file health-comment.md
                 echo "commented on issue #$existing"
               fi
+              gh issue edit "$existing" --body-file body.md
+              echo "updated issue #$existing"
             else
               gh issue create \
                 --title "health: something outside the code is failing" \

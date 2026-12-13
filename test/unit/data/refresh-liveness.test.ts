@@ -230,6 +230,13 @@ describe("refresh liveness run selection", () => {
     expect(report.run).toContain("gh issue comment");
     expect(report.run).toContain("--body-file health-comment.md");
     expect(report.run).toContain("cat health-marker.txt");
+    // The body records the last reminder date, so the comment must be posted
+    // before the body is written or a failed comment is remembered as sent.
+    expect(report.run.indexOf("gh issue comment")).toBeGreaterThan(-1);
+    expect(report.run.indexOf("gh issue comment")).toBeLessThan(
+      report.run.indexOf('gh issue edit "$existing"'),
+    );
+    expect(delivery?.if).toContain("!cancelled()");
 
     const fail = steps.find((step) => step.name === "Fail the run if anything is unhealthy");
     expect(fail?.if).toBe("always()");

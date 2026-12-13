@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { CHECKS, REMINDER_DAYS, readState, reportPlan } from "../../../scripts/health-report.mjs";
+import {
+  CHECKS,
+  REMINDER_DAYS,
+  UNKNOWN_ACTION,
+  readState,
+  reportPlan,
+} from "../../../scripts/health-report.mjs";
 
 type Check = { key: string; label: string; action: string };
 type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
@@ -36,17 +42,55 @@ describe("health report plan", () => {
     }
   });
 
+  it("counts exit 1 as a check that ran and found the problem", () => {
+    expect(
+      reportPlan({ codes: { ...green, smoke: "1" }, previousBody: null, runUrl, now }),
+    ).toMatchObject({ unhealthy: true, failing: ["smoke"] });
+  });
+
   it.each([
     ["undefined", { ...green, smoke: undefined }],
     ["absent", { freshness: "0", drift: "0", advisories: "0", loop: "0", delivery: "0" }],
     ["empty", { ...green, smoke: "" }],
-    ["non-zero", { ...green, smoke: "1" }],
-    ["unknown", { ...green, smoke: "2" }],
-  ])("counts an %s code as failing", (_label, codes) => {
+    ["exit 2", { ...green, smoke: "2" }],
+    ["an unexpected exit", { ...green, smoke: "137" }],
+  ])("counts %s as failing with an unknown answer, never as a pass", (_label, codes) => {
     expect(reportPlan({ codes, previousBody: null, runUrl, now })).toMatchObject({
       unhealthy: true,
-      failing: ["smoke"],
+      failing: ["smoke?"],
     });
+  });
+
+  it("does not tell the owner to merge a pull request it could not look up", () => {
+    const plan = reportPlan({
+      codes: { ...green, delivery: "2" },
+      previousBody: "legacy",
+      runUrl,
+      now,
+    });
+    const delivery = CHECKS.find((check: Check) => check.key === "delivery");
+    expect(plan.comment).toContain(
+      `**Refresh delivery** could not be determined: ${UNKNOWN_ACTION}`,
+    );
+    expect(plan.comment).not.toContain(delivery.action);
+  });
+
+  it("notifies again when an unknown answer becomes a known failure", () => {
+    const unknown = { failing: ["delivery?"], since: "2026-12-12", reminded: "2026-12-12" };
+    const plan = reportPlan({
+      codes: { ...green, delivery: "1" },
+      previousBody: issueBody(unknown),
+      runUrl,
+      now,
+    });
+    expect(plan.failing).toEqual(["delivery"]);
+    expect(plan.comment).toContain("the set of failing checks changed");
+    expect(plan.comment).toContain("Failing since 2026-12-12");
+  });
+
+  it("tells the owner to dispatch a production refresh, not the default preview", () => {
+    const freshness = CHECKS.find((check: Check) => check.key === "freshness");
+    expect(freshness.action).toContain("preview=false");
   });
 
   it("writes a marker but no comment when no issue is open, since creating one notifies", () => {

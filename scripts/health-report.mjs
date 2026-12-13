@@ -11,7 +11,7 @@ export const CHECKS = [
     key: "freshness",
     label: "Pricing data freshness",
     action:
-      "merge the open pricing refresh pull request, or dispatch Refresh Pricing if there is none",
+      "merge the open pricing refresh pull request; if there is none, dispatch Refresh Pricing with preview=false",
   },
   {
     key: "smoke",
@@ -41,6 +41,9 @@ export const CHECKS = [
 ];
 
 export const REMINDER_DAYS = 7;
+
+export const UNKNOWN_ACTION =
+  "open the run log; the check did not run or could not read what it needs";
 
 const MS_PER_DAY = 86_400_000;
 const MARKER = /<!-- health-state: (\{[^\n]*\}) -->/;
@@ -78,12 +81,19 @@ export function readState(body) {
 // open. Creating an issue notifies by itself, so a comment is only planned for
 // an issue that already exists.
 export function reportPlan({ codes, previousBody, runUrl, now = Date.now() }) {
-  // An absent or non-zero code is a failure: a check that never reported is
-  // not a check that passed.
-  const failing = CHECKS.filter((check) => String(codes[check.key] ?? "2") !== "0");
+  // Exit 1 means the check ran and found the problem. Anything else that is
+  // not 0, including a check that never reported, means the answer is unknown:
+  // still a failure, but a different one. It gets its own key so that "could
+  // not read delivery" turning into "a pull request is overdue" counts as a
+  // change and notifies again, and its own wording so nobody is told to merge
+  // a pull request that may not exist.
+  const failing = CHECKS.flatMap((check) => {
+    const code = String(codes[check.key] ?? "");
+    return code === "0" ? [] : [{ ...check, unknown: code !== "1" }];
+  });
   if (failing.length === 0) return { unhealthy: false, failing: [], marker: "", comment: null };
 
-  const keys = failing.map((check) => check.key);
+  const keys = failing.map((check) => (check.unknown ? `${check.key}?` : check.key));
   const today = new Date(now).toISOString().slice(0, 10);
   const hasIssue = typeof previousBody === "string";
   const previous = hasIssue ? readState(previousBody) : null;
@@ -100,7 +110,11 @@ export function reportPlan({ codes, previousBody, runUrl, now = Date.now() }) {
           ? `Health: the set of failing checks changed. Failing since ${since}.`
           : `Health reminder: still failing after ${REMINDER_DAYS} more days. Failing since ${since}.`,
         "",
-        ...failing.map((check) => `- **${check.label}**: ${check.action}`),
+        ...failing.map((check) =>
+          check.unknown
+            ? `- **${check.label}** could not be determined: ${UNKNOWN_ACTION}`
+            : `- **${check.label}**: ${check.action}`,
+        ),
         "",
         runUrl ? `[run log](${runUrl})` : "",
       ]
