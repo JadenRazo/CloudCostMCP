@@ -118,11 +118,12 @@ export function catalogMapping(sku: CatalogSku, rules: MappingRule[]): string | 
 // the next one is published some hours after its own time. Until it is, the
 // newest stamp is more than a day old. The limit here was 24 hours, which
 // failed the refresh and the Health smoke test in that window: on 2026-12-13
-// the catalog passed at 06:54Z, failed from 08:25Z and still served the
-// 2026-12-12T08:00Z stamp at 12:28Z, 28 hours old; the new stamp was there by
-// 12:39Z. Both workflows are scheduled just after 12:00Z. 48 hours covers one
-// late daily stamp, and a catalog that has stopped updating still fails within
-// two days. Never substitute our clock for its date.
+// the catalog passed at 06:54Z and failed from 08:25Z. Compute Engine's new
+// stamp appeared between 12:12Z and 12:28Z; Cloud Storage still served the
+// 2026-12-12T08:00Z one at 12:42Z, 28.7 hours old. Both workflows are
+// scheduled just after 12:00Z. 48 hours covers one late daily stamp, and a
+// catalog that has stopped updating still fails within two days. Never
+// substitute our clock for its date.
 export const MAX_CURRENT_PRICE_AGE_MS = 48 * 3_600_000;
 
 /** Return USD per usage unit, excluding free allowance just as gcosts does. */
