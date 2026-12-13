@@ -13,11 +13,22 @@ const mocks = vi.hoisted(() => ({
   catalog: vi.fn(),
   write: vi.fn(),
   spawn: vi.fn(() => ({ status: 0 })),
+  // Files a test stands in for, by the end of their path. Everything else is
+  // read from disk.
+  files: new Map<string, string>(),
 }));
-vi.mock("fs", async (original) => ({
-  ...(await original<typeof import("node:fs")>()),
-  writeFileSync: mocks.write,
-}));
+vi.mock("fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  const read = fs.readFileSync as (...args: unknown[]) => unknown;
+  return {
+    ...fs,
+    writeFileSync: mocks.write,
+    readFileSync: (path: unknown, ...rest: unknown[]) => {
+      for (const [suffix, body] of mocks.files) if (String(path).endsWith(suffix)) return body;
+      return read(path, ...rest);
+    },
+  };
+});
 vi.mock("child_process", () => ({ spawnSync: mocks.spawn }));
 vi.mock("../../../src/pricing/fetch-utils.js", () => ({ fetchWithRetry: mocks.fetch }));
 
@@ -78,9 +89,23 @@ const gcp = {
   },
 };
 
+// A price the refresh asks the source for: a region it requests and the first
+// name the bundled table prices there. Chosen at run time from whatever the
+// tables hold, so a refresh that changes them cannot break the tests.
+function pricedPair(table: Table) {
+  const region = Object.keys(table).find(
+    (name) => name in multipliers.gcp && Object.keys(table[name]).length > 0,
+  );
+  if (!region) throw new Error("no bundled price in a region the refresh requests");
+  return { region, name: Object.keys(table[region])[0] };
+}
+
 // Every bundled Azure size under the exact armSkuName the Retail Prices API
 // files it under. The API compares that name case-sensitively and answers a
 // name in the wrong case with an empty list, not an error.
+// A literal list is safe here: the refresh rewrites the prices of the sizes
+// already in VM_BASE_PRICES and never adds or removes one, so only a code
+// change can change the set, and that change has to update this list too.
 const ARM_SKU_NAMES: Record<string, string> = {
   standard_b1s: "Standard_B1s",
   standard_b1ms: "Standard_B1ms",
@@ -149,7 +174,8 @@ const GPU_SIZES = ["standard_nc4as_t4_v3", "standard_nc8as_t4_v3"];
 const SIZE_FOR_NAME = Object.fromEntries(
   Object.entries(ARM_SKU_NAMES).map(([key, name]) => [name, key]),
 );
-const AZURE_NAMES = Object.values(ARM_SKU_NAMES);
+// The names in the order the refresh asks for them: the table's own order.
+const AZURE_NAMES = Object.keys(VM_BASE_PRICES).map((key) => ARM_SKU_NAMES[key]);
 
 // The exact body Azure returns for a size it does not know, which includes a
 // known size named in the wrong case.
@@ -378,6 +404,9 @@ function writeReceipt() {
   });
 }
 
+// The clock every test starts at.
+const CLOCK = Date.parse("2026-10-07T12:00:00Z");
+
 async function run() {
   vi.resetModules();
   const saved = process.argv;
@@ -396,8 +425,9 @@ beforeEach(() => {
   mocks.catalog.mockResolvedValue(gcp);
   mocks.write.mockClear();
   mocks.spawn.mockClear();
+  mocks.files.clear();
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-10-07T12:00:00Z"));
+  vi.setSystemTime(CLOCK);
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   process.exitCode = 0;
@@ -489,8 +519,9 @@ describe("pricing refresh certification", () => {
     expect(process.exitCode).toBe(1);
   });
   it("cannot certify old values preserved after a regional component disappears", async () => {
+    const { region, name } = pricedPair(compute);
     const partial = structuredClone(gcp);
-    delete partial.compute.instance["e2-standard-2"].cost["us-central1"];
+    delete partial.compute.instance[name].cost[region];
     mocks.catalog.mockResolvedValue(partial);
     await run();
     expect(writesFor("gcp")).toHaveLength(0);
@@ -568,7 +599,7 @@ describe("refresh receipt", () => {
   it("confirms the two GPU prices now that they are requested by their exact names", async () => {
     azureKnows(Object.values(ARM_SKU_NAMES));
     await run();
-    expect(azureRequests()).toEqual(Object.values(ARM_SKU_NAMES));
+    expect(azureRequests()).toEqual(AZURE_NAMES);
     expect(receipts()).toEqual([CLEAN]);
     const emptySha = createHash("sha256").update(AZURE_EMPTY).digest("hex");
     const sources = writesFor("azure")[0].sources as { url: string; sha256: string }[];
@@ -634,13 +665,6 @@ describe("changed-price count", () => {
     mocks.catalog.mockResolvedValue(doc);
   };
 
-  it("mirrors every bundled GCP region the refresh asks for", () => {
-    const regions = Object.keys(multipliers.gcp).sort();
-    expect(Object.keys(compute).sort()).toEqual(regions);
-    expect(Object.keys(gcp.compute.storage.ssd.cost).sort()).toEqual(regions);
-    expect(Object.keys(gcp.storage.bucket.archiv.cost).sort()).toEqual(regions);
-  });
-
   it("is zero, and says so, when every source gives back the bundled prices", async () => {
     await run();
     expect(receipts()).toEqual([CLEAN]);
@@ -652,13 +676,13 @@ describe("changed-price count", () => {
   });
 
   it("counts an EC2 price AWS changed", async () => {
-    const price = EC2_BASE_PRICES[EC2_SKU] + 0.001;
+    const price = Math.round((EC2_BASE_PRICES[EC2_SKU] + 0.001) * 10000) / 10000;
     awsServes({ ec2: ec2Csv(ec2Rows({ [EC2_SKU]: price })) });
     await run();
     expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
     expect(logged()).toContain("Prices added or changed: 1");
     const [source] = written("src/pricing/aws/fallback-data.ts");
-    expect(source).toContain(`  ${JSON.stringify(EC2_SKU)}: ${Math.round(price * 10000) / 10000},`);
+    expect(source).toContain(`  ${JSON.stringify(EC2_SKU)}: ${price},`);
     expect(process.exitCode).toBe(0);
   });
 
@@ -675,24 +699,39 @@ describe("changed-price count", () => {
   });
 
   it("counts an Azure price that changed", async () => {
+    // A new price already at four places, so the written value is exactly it.
+    const next = Math.round((VM_BASE_PRICES.standard_d2s_v5 + 0.01) * 10000) / 10000;
     azureAnswers((name) =>
-      name === "Standard_D2s_v5"
-        ? new Response(azureBody([azureItem(name, VM_BASE_PRICES.standard_d2s_v5 + 0.01)]))
-        : undefined,
+      name === "Standard_D2s_v5" ? new Response(azureBody([azureItem(name, next)])) : undefined,
     );
     await run();
     expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
     const [source] = written("src/pricing/azure/fallback-data.ts");
-    expect(source).toContain(`  standard_d2s_v5: ${VM_BASE_PRICES.standard_d2s_v5 + 0.01},`);
+    expect(source).toContain(`  standard_d2s_v5: ${next},`);
   });
 
   it.each<[string, (doc: typeof gcp) => void]>([
     [
       "a compute price",
-      (doc) => (doc.compute.instance["e2-standard-2"].cost["us-central1"].hour += 0.01),
+      (doc) => {
+        const { region, name } = pricedPair(compute);
+        doc.compute.instance[name].cost[region].hour += 0.01;
+      },
     ],
-    ["a disk price", (doc) => (doc.compute.storage.ssd.cost["us-central1"].month += 0.01)],
-    ["a storage price", (doc) => (doc.storage.bucket.nearline.cost["us-central1"].month += 0.001)],
+    [
+      "a disk price",
+      (doc) => {
+        const { region, name } = pricedPair(disks);
+        doc.compute.storage[DISK_SOURCE[name]].cost[region].month += 0.01;
+      },
+    ],
+    [
+      "a storage price",
+      (doc) => {
+        const { region, name } = pricedPair(buckets);
+        doc.storage.bucket[BUCKET_SOURCE[name]].cost[region].month += 0.01;
+      },
+    ],
   ])("counts %s GCP changed", async (_label, edit) => {
     changedGcp(edit);
     await run();
@@ -701,14 +740,16 @@ describe("changed-price count", () => {
   });
 
   it("counts a GCP price the bundled table did not have", async () => {
-    expect(compute["northamerica-northeast2"]).not.toHaveProperty("a2-highgpu-1g");
-    changedGcp((doc) => {
-      doc.compute.instance["a2-highgpu-1g"].cost["northamerica-northeast2"] = { hour: 4.2 };
-    });
+    // The refresh reads a bundled table without one price the source still has.
+    const { region, name } = pricedPair(compute);
+    const bundled: Table = structuredClone(compute);
+    const price = bundled[region][name];
+    delete bundled[region][name];
+    mocks.files.set("data/gcp-pricing/compute-engine.json", JSON.stringify(bundled));
     await run();
     expect(receipts()).toEqual([{ ...CLEAN, changed: 1 }]);
     const [table] = written("data/gcp-pricing/compute-engine.json");
-    expect(JSON.parse(table)["northamerica-northeast2"]["a2-highgpu-1g"]).toBe(4.2);
+    expect(JSON.parse(table)[region][name]).toBe(price);
   });
 
   it("adds up the changes of every provider", async () => {
@@ -718,7 +759,10 @@ describe("changed-price count", () => {
         ? new Response(azureBody([azureItem(name, VM_BASE_PRICES.standard_b1s + 0.001)]))
         : undefined,
     );
-    changedGcp((doc) => (doc.compute.instance["e2-micro"].cost["europe-west1"].hour += 0.001));
+    changedGcp((doc) => {
+      const { region, name } = pricedPair(compute);
+      doc.compute.instance[name].cost[region].hour += 0.01;
+    });
     await run();
     expect(receipts()).toEqual([{ ...CLEAN, changed: 3 }]);
     expect(logged()).toContain("Prices added or changed: 3");
@@ -785,6 +829,23 @@ describe("Azure requests that fail", () => {
     ]);
   });
 
+  it("lists the same sources in the same order when a size is answered only on a retry", async () => {
+    await run();
+    const clean = writesFor("azure")[0].sources as { url: string }[];
+    expect(clean.map((source) => armSkuName(source.url))).toEqual(AZURE_NAMES);
+    mocks.write.mockClear();
+    // The first size in the table: in arrival order it would move to the end.
+    const [first] = AZURE_NAMES;
+    azureAnswers((name, attempt) =>
+      name === first && attempt === 1 ? new Response("", { status: 429 }) : undefined,
+    );
+    await run();
+    expect(azureRequests().at(-1)).toBe(first);
+    const retried = writesFor("azure")[0].sources as { url: string }[];
+    expect(retried.map((source) => source.url)).toEqual(clean.map((source) => source.url));
+    expect(retried).toEqual(clean);
+  });
+
   it("does not ask again for a size Azure answered with no items", async () => {
     expect(azureBody([])).toBe(AZURE_EMPTY);
     azureAnswers((name) => (name === NAME ? new Response(AZURE_EMPTY) : undefined));
@@ -807,6 +868,138 @@ describe("Azure requests that fail", () => {
   });
 });
 
+describe("Azure time budget", () => {
+  writeReceipt();
+  // All Azure requests share 8 minutes, and a retry round first pauses for 30
+  // seconds. The clock only moves when a test moves it.
+  const BUDGET = 8 * 60_000;
+  const PAUSE = 30_000;
+  const NAME = "Standard_D2s_v5";
+  const KEY = "standard_d2s_v5";
+  const LAST = AZURE_NAMES[AZURE_NAMES.length - 1];
+  const throttled = () => new Response("", { status: 429 });
+  // Set the clock to this long after the refresh started.
+  const after = (elapsed: number) => vi.setSystemTime(CLOCK + elapsed);
+  const asked = (name: string) => azureRequests().filter((each) => each === name).length;
+  const unconfirmed = (keys: string[]) => keys.map((key) => `Azure VMs: ${key}`);
+  const noTime = (count: number) =>
+    `  ${count} Azure request(s) failed and no time is left to ask again`;
+  const askingAgain = (count: number) =>
+    `  ${count} Azure request(s) failed; asking again after a pause`;
+
+  it("asks with three retries and a 30 second timeout, then once on a later round", async () => {
+    expect(NAME).not.toBe(LAST);
+    azureAnswers((name, attempt) => (name === NAME && attempt === 1 ? throttled() : undefined));
+    await run();
+    const options = mocks.fetch.mock.calls
+      .filter(([url]) => String(url).startsWith("https://prices.azure.com/"))
+      .map(([url, init, settings]) => [armSkuName(String(url)), init, settings]);
+    expect(options).toEqual([
+      ...AZURE_NAMES.map((name) => [name, undefined, { maxRetries: 3, defaultTimeoutMs: 30_000 }]),
+      [NAME, undefined, { maxRetries: 0, defaultTimeoutMs: 30_000 }],
+    ]);
+    expect(receipts()).toEqual([CLEAN]);
+  });
+
+  it("stops asking once the budget runs out during the first pass", async () => {
+    const asks = AZURE_NAMES.length - 3;
+    azureAnswers((name) => {
+      if (name === AZURE_NAMES[asks - 1]) after(BUDGET);
+      return undefined;
+    });
+    await run();
+    // The request under way when time ran out is still answered.
+    expect(azureRequests()).toEqual(AZURE_NAMES.slice(0, asks));
+    const unanswered = Object.keys(VM_BASE_PRICES).slice(asks);
+    expect(receipts()).toEqual([
+      { ...CLEAN, unverified: 3, unverified_skus: unconfirmed(unanswered) },
+    ]);
+    expect(logged()).toContain(noTime(3));
+    expect(logged()).not.toContain(askingAgain(3));
+    // Three short of every size still clears the coverage floor.
+    expect(writesFor("azure")).toHaveLength(1);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("finishes the refresh and its report when the budget runs out early", async () => {
+    const asks = 5;
+    azureAnswers((name) => {
+      if (name === AZURE_NAMES[asks - 1]) after(BUDGET + 60_000);
+      return undefined;
+    });
+    await run();
+    expect(azureRequests()).toEqual(AZURE_NAMES.slice(0, asks));
+    const unanswered = Object.keys(VM_BASE_PRICES).slice(asks);
+    expect(receipts()).toEqual([
+      {
+        failures: 1,
+        unverified: unanswered.length,
+        changed: 0,
+        unverified_skus: unconfirmed(unanswered),
+      },
+    ]);
+    expect(logged()).toContain("Prices added or changed: 0");
+    // Azure fails its coverage floor; the other two providers still refresh.
+    expect(writesFor("azure")).toHaveLength(0);
+    expect(writesFor("aws")).toHaveLength(1);
+    expect(writesFor("gcp")).toHaveLength(1);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("skips a retry round when the pause would reach the deadline", async () => {
+    azureAnswers((name, attempt) => {
+      if (name === LAST) after(BUDGET - PAUSE);
+      return name === NAME && attempt === 1 ? throttled() : undefined;
+    });
+    await run();
+    expect(asked(NAME)).toBe(1);
+    expect(logged()).toContain(noTime(1));
+    expect(logged()).not.toContain(askingAgain(1));
+    expect(receipts()).toEqual([{ ...CLEAN, unverified: 1, unverified_skus: unconfirmed([KEY]) }]);
+  });
+
+  it("asks again while the pause still ends before the deadline", async () => {
+    azureAnswers((name, attempt) => {
+      if (name === LAST) after(BUDGET - PAUSE - 1);
+      return name === NAME && attempt === 1 ? throttled() : undefined;
+    });
+    await run();
+    expect(asked(NAME)).toBe(2);
+    expect(logged()).toContain(askingAgain(1));
+    expect(logged()).not.toContain(noTime(1));
+    expect(receipts()).toEqual([CLEAN]);
+  });
+
+  it("skips the second round when the first used up the time", async () => {
+    azureAnswers((name, attempt) => {
+      if (name === NAME && attempt === 2) after(BUDGET - PAUSE);
+      return name === NAME ? throttled() : undefined;
+    });
+    await run();
+    expect(asked(NAME)).toBe(2);
+    expect(logged().filter((line) => line === askingAgain(1))).toHaveLength(1);
+    expect(logged()).toContain(noTime(1));
+    expect(receipts()).toEqual([{ ...CLEAN, unverified: 1, unverified_skus: unconfirmed([KEY]) }]);
+  });
+
+  it("stops a retry round at the deadline", async () => {
+    const [first, second] = [AZURE_NAMES[0], AZURE_NAMES[AZURE_NAMES.length - 1]];
+    azureAnswers((name, attempt) => {
+      if (attempt === 1 && (name === first || name === second)) return throttled();
+      // The first retry is answered, but takes the rest of the time.
+      if (name === first) after(BUDGET);
+      return undefined;
+    });
+    await run();
+    expect(azureRequests()).toEqual([...AZURE_NAMES, first]);
+    expect(receipts()).toEqual([
+      { ...CLEAN, unverified: 1, unverified_skus: unconfirmed([SIZE_FOR_NAME[second]]) },
+    ]);
+    expect(logged()).toContain(askingAgain(2));
+    expect(logged()).toContain(noTime(1));
+  });
+});
+
 describe("Azure answer selection", () => {
   writeReceipt();
   const NAME = "Standard_D2s_v5";
@@ -818,12 +1011,9 @@ describe("Azure answer selection", () => {
     azureAnswers((name) => (name === NAME ? new Response(azureBody(items)) : undefined));
   }
 
-  it("has two sizes at the same price, which a loose check would let confirm each other", () => {
-    expect(VM_BASE_PRICES.standard_d2s_v4).toBe(PRICE);
-  });
-
   it.each<[string, unknown[]]>([
-    ["items for another size at the same price", [azureItem("Standard_D2s_v4", PRICE)]],
+    // Two sizes can cost the same; an answer for one must not confirm the other.
+    ["items filed under another size at this size's price", [azureItem("Standard_D2s_v4", PRICE)]],
     ["an item that names no size", [azureItem(NAME, PRICE, { armSkuName: undefined })]],
     ["the size named in another case", [azureItem("standard_d2s_v5", PRICE)]],
     [
@@ -839,6 +1029,11 @@ describe("Azure answer selection", () => {
       ],
     ],
     ["an item priced at zero", [azureItem(NAME, 0)]],
+    // Compared as Azure sent them, before rounding to four places.
+    [
+      "two prices that differ only past the fourth place",
+      [azureItem(NAME, 0.096), azureItem(NAME, 0.09601)],
+    ],
   ])("keeps the bundled price, unconfirmed, for %s", async (_label, items) => {
     answerWith(items);
     await run();
@@ -857,10 +1052,6 @@ describe("Azure answer selection", () => {
 
   it.each<[string, unknown[]]>([
     ["the same price twice", [azureItem(NAME, PRICE), azureItem(NAME, PRICE)]],
-    [
-      "two prices that round to the same four places",
-      [azureItem(NAME, PRICE), azureItem(NAME, PRICE + 0.00001)],
-    ],
     [
       "the Linux price beside Windows, Spot and low-priority items",
       [

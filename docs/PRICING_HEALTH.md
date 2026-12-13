@@ -58,10 +58,16 @@ count.
 Refresh Pricing splits the work between two jobs. The `refresh` job installs
 dependencies, fetches the configured provider sources, validates coverage and
 source vintage, generates tables, then builds and tests against them. For Azure
-it asks again, at most twice and after a pause, for each size whose request
-failed, but not for a size Azure answered with no items. An Azure price is
-confirmed only when the items are filed under exactly the requested size and
-give one Linux price; otherwise the bundled price is kept as "no live data". Its
+it asks again, at most twice and after a 30 second pause, for each size whose
+request failed, but not for a size Azure answered with no items. All Azure
+requests share one 8 minute budget. Once it is spent nothing more is asked, a
+retry round whose pause would reach the deadline is skipped, and a size still
+unanswered keeps its bundled price as "no live data", so a slow Azure cannot
+hold up the other providers' delivery. An Azure price is confirmed only when the
+items are filed under exactly the requested size and give one Linux price,
+compared as Azure sent it before any rounding; otherwise the bundled price is
+kept as "no live data". The Azure metadata lists its sources in the order of the
+price table, so a size answered on a later round does not reorder them. Its
 token can only read the repository, its checkout keeps no credentials, and it
 never receives the App key or any token that can write. It hands the generated
 files to the `deliver` job as an artifact. The `deliver` job runs no project
@@ -257,7 +263,9 @@ To exercise the deployed recovery path without PR or issue writes:
    checkout or mutation. The automatic listener rejects this manual event.
 2. Without advancing main, dispatch Recover Pricing Refresh on main with that
    `run-id` and `retry=true`. The controller verifies the exact commit, the
-   named probe annotation and that all mutation steps were skipped.
+   named probe annotation and that every later step of the `refresh` job was
+   skipped. It reads that job only; in a preview the delivery and issue jobs
+   are skipped by their own conditions.
 3. Inspect its diagnostic artifact, the second refresh attempt and the
    downstream CI run. The second attempt performs full provider retrieval,
    validation, build and tests. It cannot receive another automatic retry.

@@ -51,8 +51,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   Engine, Deployment Option or TermType column. A missing column used to widen
   the price selection without any warning.
 - The EC2 capacity-status filter had never applied, because the refresh looked
-  for a `Capacity Status` column and AWS names it `CapacityStatus`. Prices
-  were unaffected. Both spellings are now read.
+  for a `Capacity Status` column and AWS names it `CapacityStatus`. Both
+  spellings are now read. The first refresh with the filter applied
+  (2026-12-13) returned the same 107 EC2 prices, none changed; earlier
+  refreshes were not re-run.
 
 ## [1.2.3] - 2026-10-08
 

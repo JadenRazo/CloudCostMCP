@@ -942,6 +942,13 @@ const AZURE_REGION = "eastus";
 // until the timeout). Failed requests are asked again after the first pass.
 const AZURE_RETRY_ROUNDS = 2;
 const AZURE_RETRY_PAUSE_MS = 30_000;
+// The refresh job has 20 minutes for everything, and the build, the tests and
+// the upload of whatever did refresh still have to run after Azure. A provider
+// that hangs must not take the other two providers' delivery down with it, so
+// all Azure requests share one budget, and a size still unanswered when it
+// runs out is kept as unconfirmed.
+const AZURE_BUDGET_MS = 8 * 60_000;
+const AZURE_REQUEST_TIMEOUT_MS = 30_000;
 
 function pause(ms: number): Promise<void> {
   // Same rule as fetchWithRetry: no real waiting under the test runner.
@@ -950,10 +957,13 @@ function pause(ms: number): Promise<void> {
 }
 
 /** Null means the request failed; an empty list means Azure answered with nothing. */
-async function azureQuery(filter: string): Promise<AzurePriceItem[] | null> {
+async function azureQuery(filter: string, retries: number): Promise<AzurePriceItem[] | null> {
   try {
     const url = `${AZURE_API}?$filter=${encodeURIComponent(filter)}`;
-    const resp = await fetchWithRetry(url);
+    const resp = await fetchWithRetry(url, undefined, {
+      maxRetries: retries,
+      defaultTimeoutMs: AZURE_REQUEST_TIMEOUT_MS,
+    });
     if (!resp.ok) return null;
     const body = await resp.text();
     const data = JSON.parse(body) as { Items: AzurePriceItem[]; NextPageLink?: string };
@@ -1009,9 +1019,17 @@ async function refreshAzureFallback(): Promise<void> {
 
   const vmFilter = (armSku: string) =>
     `serviceName eq 'Virtual Machines' and armRegionName eq '${AZURE_REGION}' and priceType eq 'Consumption' and armSkuName eq '${armSku}'`;
+  const sourceUrl = (key: string) =>
+    `${AZURE_API}?$filter=${encodeURIComponent(vmFilter(vmKeyToArmSku(key)))}`;
+  const deadline = Date.now() + AZURE_BUDGET_MS;
+  // Past the deadline nothing more is asked; the size stays unanswered.
+  const ask = (key: string, retries: number) =>
+    Date.now() < deadline
+      ? azureQuery(vmFilter(vmKeyToArmSku(key)), retries)
+      : Promise.resolve(null);
   const answers = new Map<string, AzurePriceItem[] | null>();
   for (const key of Object.keys(VM_BASE_PRICES)) {
-    answers.set(key, await azureQuery(vmFilter(vmKeyToArmSku(key))));
+    answers.set(key, await ask(key, 3));
   }
   // A request that failed says nothing about the price. Before settling for
   // the bundled value, wait for the throttle to clear and ask again. A size
@@ -1019,9 +1037,14 @@ async function refreshAzureFallback(): Promise<void> {
   for (let round = 0; round < AZURE_RETRY_ROUNDS; round++) {
     const failed = [...answers].filter(([, items]) => items === null).map(([key]) => key);
     if (failed.length === 0) break;
+    if (Date.now() + AZURE_RETRY_PAUSE_MS >= deadline) {
+      console.log(`  ${failed.length} Azure request(s) failed and no time is left to ask again`);
+      break;
+    }
     console.log(`  ${failed.length} Azure request(s) failed; asking again after a pause`);
     await pause(AZURE_RETRY_PAUSE_MS);
-    for (const key of failed) answers.set(key, await azureQuery(vmFilter(vmKeyToArmSku(key))));
+    // One attempt each: the pause was the backoff.
+    for (const key of failed) answers.set(key, await ask(key, 0));
   }
 
   for (const [key, oldPrice] of Object.entries(VM_BASE_PRICES)) {
@@ -1039,7 +1062,9 @@ async function refreshAzureFallback(): Promise<void> {
         !i.meterName.includes("Spot") &&
         i.unitPrice > 0,
     );
-    const offered = new Set(linux.map((i) => roundPrice(i.unitPrice)));
+    // Compared as Azure sent them. Rounding first would let 0.09600 and
+    // 0.09601 pass for one price.
+    const offered = new Set(linux.map((i) => i.unitPrice));
     if (offered.size !== 1) {
       if (offered.size > 1) {
         console.log(`  ${armSku}: ${offered.size} different Linux prices returned; not confirmed`);
@@ -1049,9 +1074,7 @@ async function refreshAzureFallback(): Promise<void> {
       continue;
     }
     const rounded = roundPrice(linux[0].unitPrice);
-    const receipt = sourceReceipts.get(
-      `${AZURE_API}?$filter=${encodeURIComponent(vmFilter(armSku))}`,
-    );
+    const receipt = sourceReceipts.get(sourceUrl(key));
     if (receipt) receipt.source_vintage = linux[0].effectiveStartDate;
     nextVm[key] = rounded;
     if (Math.abs(rounded - oldPrice) > 1e-6) {
@@ -1094,7 +1117,12 @@ async function refreshAzureFallback(): Promise<void> {
       "DISK_BASE_PRICES (src/pricing/azure/fallback-data.ts)",
       "DB_BASE_PRICES (src/pricing/azure/fallback-data.ts)",
     ],
-    sources: [...sourceReceipts.values()].filter((receipt) => receipt.url.startsWith(AZURE_API)),
+    // In table order, not the order the answers arrived in. A size that was
+    // throttled and answered on a later pass would otherwise move to the end
+    // of the list, and a reordered source list reads as a changed one.
+    sources: Object.keys(VM_BASE_PRICES)
+      .map((key) => sourceReceipts.get(sourceUrl(key)))
+      .filter((receipt) => receipt !== undefined),
   });
   console.log("  Wrote src/pricing/azure/fallback-data.ts and data/azure-pricing/metadata.json");
 }
