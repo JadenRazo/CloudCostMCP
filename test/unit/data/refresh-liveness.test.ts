@@ -2,9 +2,19 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
+  PREVIEW_RUN_TITLE,
   fetchLatestRefreshRun,
   selectLatestRefreshRun,
 } from "../../../scripts/latest-refresh-run.mjs";
+
+type Step = {
+  id?: string;
+  name?: string;
+  if?: string;
+  run?: string;
+  env?: Record<string, string>;
+  "continue-on-error"?: boolean;
+};
 
 const scope = { branch: "main", workflowId: 261469346, now: Date.parse("2026-10-07T08:00:00Z") };
 const old = {
@@ -68,6 +78,52 @@ describe("refresh liveness run selection", () => {
 
   it("reports an empty scope rather than accepting another branch's success", () => {
     expect(selectLatestRefreshRun([{ ...current, head_branch: "preview" }], scope)).toEqual([]);
+  });
+
+  describe("preview dispatches", () => {
+    const scheduled = {
+      ...current,
+      event: "schedule",
+      display_title: "Refresh Pricing",
+      conclusion: "failure",
+    };
+    const preview = {
+      ...current,
+      id: current.id + 1,
+      created_at: "2026-10-07T07:50:00Z",
+      event: "workflow_dispatch",
+      display_title: PREVIEW_RUN_TITLE,
+      conclusion: "success",
+    };
+
+    it("does not let a newer preview on the same branch mask an older failed scheduled run", () => {
+      for (const runs of [
+        [preview, scheduled],
+        [scheduled, preview],
+      ]) {
+        expect(selectLatestRefreshRun(runs, scope)[0]).toMatchObject({
+          databaseId: scheduled.id,
+          conclusion: "failure",
+        });
+      }
+      expect(selectLatestRefreshRun([preview], scope)).toEqual([]);
+    });
+
+    it("still counts a production dispatch with another title", () => {
+      const production = { ...preview, display_title: "Refresh Pricing" };
+      expect(selectLatestRefreshRun([production, scheduled], scope)[0]).toMatchObject({
+        databaseId: production.id,
+        conclusion: "success",
+      });
+    });
+
+    it("never excludes a scheduled run even if its title equals the preview title", () => {
+      const titled = { ...scheduled, display_title: PREVIEW_RUN_TITLE };
+      expect(selectLatestRefreshRun([old, titled], scope)[0]).toMatchObject({
+        databaseId: titled.id,
+        conclusion: "failure",
+      });
+    });
   });
 
   it.each(["invalid", "2026-10-07T08:10:00Z"])(
@@ -143,5 +199,41 @@ describe("refresh liveness run selection", () => {
     expect(loop.run).toContain('[ "$age" -gt 10 ]');
     expect(loop.run).toContain("last refresh concluded");
     expect(health.jobs.health.permissions.actions).toBe("read");
+  });
+
+  it("titles preview dispatches with the title liveness excludes", () => {
+    const refresh = parse(readFileSync(".github/workflows/refresh-pricing.yml", "utf8"));
+    expect(PREVIEW_RUN_TITLE).toBe("Refresh Pricing (preview)");
+    expect(refresh["run-name"]).toContain(`'${PREVIEW_RUN_TITLE}'`);
+    expect(refresh["run-name"]).toContain("github.event_name == 'workflow_dispatch'");
+    expect(refresh["run-name"]).toContain("inputs.preview");
+  });
+
+  it("runs the delivery check, records its code and reports and fails on it", () => {
+    const health = parse(readFileSync(".github/workflows/health.yml", "utf8"));
+    const job = health.jobs.health;
+    const steps: Step[] = job.steps;
+    expect(job.permissions["pull-requests"]).toBe("read");
+
+    const delivery = steps.find((step) => step.id === "delivery");
+    expect(delivery?.run).toContain("node scripts/refresh-delivery.mjs");
+    expect(delivery?.run).toContain('echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"');
+    expect(delivery?.env?.GH_TOKEN).toBe("${{ github.token }}");
+    expect(delivery?.env?.DEFAULT_BRANCH).toBe("${{ github.event.repository.default_branch }}");
+    expect(delivery?.["continue-on-error"]).toBeUndefined();
+
+    const reportIndex = steps.findIndex((step) => step.name === "Report");
+    const report = steps[reportIndex];
+    expect(steps.findIndex((step) => step.id === "delivery")).toBeLessThan(reportIndex);
+    expect(report.env?.DELIVERY).toBe("${{ steps.delivery.outputs.code }}");
+    expect(report.run).toContain("node scripts/health-report.mjs");
+    expect(report.run).toContain("gh issue comment");
+    expect(report.run).toContain("--body-file health-comment.md");
+    expect(report.run).toContain("cat health-marker.txt");
+
+    const fail = steps.find((step) => step.name === "Fail the run if anything is unhealthy");
+    expect(fail?.if).toBe("always()");
+    expect(fail?.env?.DELIVERY).toBe("${{ steps.delivery.outputs.code }}");
+    expect(fail?.run).toContain('[ "${DELIVERY:-2}" = "0" ]');
   });
 });

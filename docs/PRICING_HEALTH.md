@@ -16,6 +16,36 @@ validates timestamps and selects by creation time. It records the workflow,
 branch, run count and selected commit. It never selects only successful runs
 or orders by rerun time, and unknown API/selection failures remain unhealthy.
 
+## When Health is red
+
+Health keeps one open issue labelled `health`. It still rewrites that issue's
+body in place on every run, so the body always states the latest result. An
+edit to an issue body notifies nobody, so Health also comments on the issue
+when the set of failing checks changes, and every 7 days while it stays red.
+The comment lists each failing check with its next action and links the run
+log, and it notifies the assignee. A hidden marker at the end of the body
+records the failing set, the date it started failing and the last reminder.
+An issue opened before the marker existed gets one comment on the next run,
+and its failing-since date starts from that run. When every check passes,
+Health comments, closes the issue, and opens a new one on the next failure.
+
+The Refresh delivery row fails when the `bot/pricing-refresh` pull request has
+been open more than 8 full days, or when its state cannot be read. The weekly
+refresh updates that same pull request, so its age counts from when it was
+first opened. The row's log names the pull request, its age and what changed.
+"verification metadata only" means only `data/*-pricing/metadata.json`
+changed: the sources were retrieved and verified again and no price moved, so
+the review checks the provider receipts. "price tables changed" means a
+generated table such as `data/gcp-pricing/compute-engine.json` or
+`src/pricing/aws/fallback-data.ts` changed, so the reviewer also compares the
+new numbers. Merge the pull request, or close it if it is wrong.
+
+Refresh Pricing titles a dispatch with `preview=true` as
+`Refresh Pricing (preview)`. The liveness check skips dispatches with that
+title, because a preview opens no pull request and its success must not hide a
+failed scheduled run. Scheduled runs and dispatches with `preview=false` still
+count.
+
 ## Review and merge the refreshed data
 
 Refresh Pricing fetches the configured provider sources, validates coverage and
@@ -87,6 +117,24 @@ correctly rejected the first manual failure without retrying it.
 Do not use the probe for a production scheduled run. Preview refreshes source
 files only on the runner, retains evidence for 14 days and creates no pricing
 PR. Test results do not guarantee future provider or GitHub availability.
+
+## Dependency advisories
+
+The Production advisories row fails on any high or critical advisory reported
+by `npm audit --audit-level=high --omit=dev`. Dependabot security updates are
+grouped into one pull request by `.github/dependabot.yml`, and version updates
+stay off. An owner still reviews and merges that pull request.
+
+Dependabot cannot resolve every advisory, for example one held back by the
+`overrides` block in `package.json`. Fix those by hand:
+
+1. Under the Node version that Health and the release workflows pin (24.15.0),
+   run `npm audit fix --package-lock-only --ignore-scripts`.
+2. Raise the affected floor in `package.json`, in `dependencies` or
+   `overrides`, so a later lockfile regeneration cannot resolve back into
+   the vulnerable range.
+3. Confirm `npm audit --audit-level=high --omit=dev` exits 0, then open a
+   pull request.
 
 ## Release and verify
 

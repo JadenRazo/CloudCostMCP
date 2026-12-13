@@ -1,5 +1,9 @@
 name: Refresh Pricing
 
+# Health's liveness check reads this title to keep preview dispatches from
+# certifying the production loop (scripts/latest-refresh-run.mjs).
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.preview && 'Refresh Pricing (preview)' || 'Refresh Pricing' }}
+
 # Weekly refresh of bundled AWS/Azure/GCP fallback pricing tables.
 # Opens a PR from bot/pricing-refresh (instead of committing straight to
 # main) and files an issue when the refresh fails so failures are visible.

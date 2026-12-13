@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Security
+
+- Patch the high zod and body-parser advisories and the critical cross-spawn
+  advisory in production dependencies (zod 4.6.7, body-parser 2.4.0,
+  cross-spawn 7.1.2), with the moderate transitive hono, @hono/node-server,
+  fast-uri, ip-address and qs fixes. Raise the zod floor to ^4.6.6 and the
+  matching override floors so a regenerated lockfile cannot resolve back into
+  a vulnerable range. Updated dev tooling also clears a high vite advisory.
+
+### Fixed
+
+- Add a Refresh delivery health check that fails once the `bot/pricing-refresh`
+  pull request has been open more than 8 days, naming it and whether it changes
+  prices or only verification metadata. Liveness had passed for seven weeks
+  while that pull request waited unmerged.
+- Comment on the health issue when the failing set changes and every 7 days
+  while red. Preview refresh dispatches no longer count as liveness.
+
 ## [1.2.3] - 2026-10-08
 
 ### Fixed

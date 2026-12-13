@@ -24,7 +24,8 @@ export const AGING_MAX_AGE_DAYS = 45;
  * The age at which automation fails: the weekly freshness check and the
  * pre-publish gate. Sits between the two product buckets deliberately — the
  * weekly refresh should keep every provider under ~7 days, so crossing 21
- * means the refresh loop itself has stopped working.
+ * means refreshed data has stopped reaching the branch: the loop is failing,
+ * or its pull request is not being merged.
  */
 export const GATE_MAX_AGE_DAYS = 21;
 

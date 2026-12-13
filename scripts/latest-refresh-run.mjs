@@ -5,11 +5,22 @@ import { fileURLToPath } from "node:url";
 
 const workflowPath = ".github/workflows/refresh-pricing.yml";
 
+// refresh-pricing.yml gives preview dispatches this run-name. A preview
+// refreshes files on the runner and opens nothing, so its success must not
+// stand in for the scheduled refresh: a green preview on the default branch
+// would otherwise hide a failed production run for a week.
+export const PREVIEW_RUN_TITLE = "Refresh Pricing (preview)";
+
 export function selectLatestRefreshRun(runs, { branch, workflowId, now = Date.now() }) {
   if (!Array.isArray(runs) || !branch || !Number.isSafeInteger(workflowId)) {
     throw new Error("invalid refresh run scope or response");
   }
-  const scoped = runs.filter((run) => run.head_branch === branch && run.workflow_id === workflowId);
+  const scoped = runs.filter(
+    (run) =>
+      run.head_branch === branch &&
+      run.workflow_id === workflowId &&
+      !(run.event === "workflow_dispatch" && run.display_title === PREVIEW_RUN_TITLE),
+  );
   for (const run of scoped) {
     if (!Number.isFinite(Date.parse(run.created_at))) {
       throw new Error(`invalid creation timestamp for refresh run ${run.id}`);
