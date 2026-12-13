@@ -388,6 +388,17 @@ function buildGcpTable(
   let changed = 0;
   const missing: string[] = [];
 
+  // Everything already in the file has to be something this function checks.
+  // A region or name outside the mapping would be copied forward untouched,
+  // refresh after refresh, and still sit under a fresh verification date.
+  for (const [region, row] of Object.entries(existing)) {
+    for (const bundledName of Object.keys(row)) {
+      if (!regions.includes(region) || !Object.hasOwn(skuMap, bundledName)) {
+        missing.push(`${region}/${bundledName} (not in the generator mapping)`);
+      }
+    }
+  }
+
   for (const region of regions) {
     const row: Record<string, number> = { ...(existing[region] ?? {}) };
     for (const [bundledName, sourceKey] of Object.entries(skuMap)) {
@@ -620,8 +631,8 @@ async function fetchAwsEc2Prices(region: string): Promise<Map<string, number>> {
               // The column is "CapacityStatus". This looked for "Capacity
               // Status" and never found it, so until December 2026 the "Used"
               // filter below did not run and capacity-reservation rows were
-              // candidates too. The prices came out right only because those
-              // rows cost the same or nothing. Both spellings are accepted.
+              // candidates too. The first refresh with the filter applied
+              // returned the same 107 prices. Both spellings are accepted.
               else if (n === "CapacityStatus" || n === "Capacity Status") colCapacityStatus = h;
               else if (n === "Product Family") colProductFamily = h;
               else if (n === "PricePerUnit" || n === "Price Per Unit") colPrice = h;
@@ -926,6 +937,10 @@ function formatConstBlock(name: string, map: Record<string, number>): string {
 
 interface AzurePriceItem {
   armSkuName: string;
+  armRegionName: string;
+  currencyCode: string;
+  type: string;
+  unitOfMeasure: string;
   retailPrice: number;
   unitPrice: number;
   productName: string;
@@ -1056,6 +1071,15 @@ async function refreshAzureFallback(): Promise<void> {
     const linux = (answers.get(key) ?? []).filter(
       (i) =>
         i.armSkuName === armSku &&
+        // The query filters on these as well. They are read back because a
+        // price for another region, in another currency or per another unit
+        // can be the same number, and would confirm nothing about this entry.
+        i.armRegionName === AZURE_REGION &&
+        i.serviceName === "Virtual Machines" &&
+        i.type === "Consumption" &&
+        i.currencyCode === "USD" &&
+        i.unitOfMeasure === "1 Hour" &&
+        Number.isFinite(i.unitPrice) &&
         !i.productName.includes("Windows") &&
         !i.skuName.includes("Windows") &&
         !i.meterName.includes("Low Priority") &&

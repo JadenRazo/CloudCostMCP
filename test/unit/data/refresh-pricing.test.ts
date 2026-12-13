@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { parse } from "yaml";
 import compute from "../../../data/gcp-pricing/compute-engine.json" with { type: "json" };
 import disks from "../../../data/gcp-pricing/persistent-disk.json" with { type: "json" };
 import buckets from "../../../data/gcp-pricing/cloud-storage.json" with { type: "json" };
@@ -191,18 +193,24 @@ const azureBody = (items: unknown[]) =>
     Count: items.length,
   });
 
-// One Linux consumption item, filed under the size it prices.
+// One Linux consumption item in the shape the Retail Prices API returns,
+// filed under the size it prices.
 function azureItem(name: string, unitPrice: number, change: Record<string, unknown> = {}) {
   const meter = name.replace(/^Standard_/, "").replaceAll("_", " ");
   return {
-    armSkuName: name,
+    currencyCode: "USD",
     retailPrice: unitPrice,
     unitPrice,
+    armRegionName: "eastus",
+    location: "US East",
+    effectiveStartDate: "2021-11-01T00:00:00Z",
+    meterName: meter,
     productName: "Virtual Machines Series",
     skuName: meter,
-    meterName: meter,
     serviceName: "Virtual Machines",
-    effectiveStartDate: "2023-01-01T00:00:00Z",
+    unitOfMeasure: "1 Hour",
+    type: "Consumption",
+    armSkuName: name,
     ...change,
   };
 }
@@ -998,6 +1006,142 @@ describe("Azure time budget", () => {
     expect(logged()).toContain(askingAgain(2));
     expect(logged()).toContain(noTime(1));
   });
+
+  it("measures the budget from Azure's own start, however long the other providers took", async () => {
+    // GCP and AWS take 25 minutes between them before Azure is asked anything,
+    // far more than the 8 minute budget.
+    const azureStart = CLOCK + 25 * 60_000;
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url.includes("AmazonRDS")) vi.setSystemTime(azureStart);
+      return original(url);
+    });
+    const asks = AZURE_NAMES.length - 3;
+    azureAnswers((name) => {
+      if (name === AZURE_NAMES[asks - 1]) vi.setSystemTime(azureStart + BUDGET);
+      return undefined;
+    });
+    await run();
+    // Asked from 25 minutes in, and cut off 8 minutes after Azure began.
+    expect(azureRequests()).toEqual(AZURE_NAMES.slice(0, asks));
+    const unanswered = Object.keys(VM_BASE_PRICES).slice(asks);
+    expect(receipts()).toEqual([
+      { ...CLEAN, unverified: 3, unverified_skus: unconfirmed(unanswered) },
+    ]);
+    expect(process.exitCode).toBe(0);
+  });
+});
+
+describe("refresh job time limit", () => {
+  // A constant written as a product of number literals, such as 8 * 60_000.
+  function limit(source: string, pattern: RegExp): number {
+    const found = pattern.exec(source);
+    if (!found) throw new Error(`no limit matches ${pattern}`);
+    const value = found[1]
+      .split("*")
+      .map((part) => Number(part.trim().replaceAll("_", "")))
+      .reduce((product, part) => product * part, 1);
+    if (!Number.isFinite(value) || value <= 0) throw new Error(`cannot read the limit ${found[1]}`);
+    return value;
+  }
+
+  it("is longer than every provider limit added together, with 5 minutes to spare", () => {
+    const script = readFileSync("scripts/refresh-pricing.ts", "utf8");
+    const catalog = readFileSync("src/pricing/gcp/catalog.ts", "utf8");
+    // GCP: one signal bounds the whole catalog retrieval.
+    const gcp = limit(catalog, /const signal = AbortSignal\.timeout\(([\d_\s*]+)\);/);
+    // AWS: the EC2 file, then the RDS file, each with its own timer.
+    const aws = limit(script, /const AWS_CSV_TIMEOUT_MS = ([\d_\s*]+);/);
+    const downloads = script.match(/controller\.abort\(\), AWS_CSV_TIMEOUT_MS\)/g)?.length ?? 0;
+    // At least EC2 and RDS; a third file would count here too.
+    expect(downloads).toBeGreaterThanOrEqual(2);
+    // Azure: the budget, plus the one request that may start just before it ends.
+    const budget = limit(script, /const AZURE_BUDGET_MS = ([\d_\s*]+);/);
+    const request = limit(script, /const AZURE_REQUEST_TIMEOUT_MS = ([\d_\s*]+);/);
+    const providers = gcp + aws * downloads + budget + request;
+    const workflow = parse(readFileSync(".github/workflows/refresh-pricing.yml", "utf8"));
+    const minutes = workflow.jobs.refresh["timeout-minutes"];
+    expect(typeof minutes).toBe("number");
+    expect(minutes * 60_000).toBeGreaterThan(providers + 5 * 60_000);
+  });
+});
+
+describe("GCP entries outside the generator mapping", () => {
+  writeReceipt();
+  const errors = () => vi.mocked(console.error).mock.calls.map(([line]) => String(line));
+
+  // This one reads the shipped tables on purpose: it checks that the mapping
+  // covers every entry in them, which holds for any prices they contain.
+  it("accepts the shipped tables as they are", async () => {
+    await run();
+    expect(errors().filter((line) => line.includes("not in the generator mapping"))).toEqual([]);
+    expect(receipts()).toEqual([CLEAN]);
+    for (const name of ["compute-engine.json", "persistent-disk.json", "cloud-storage.json"]) {
+      expect(written(`data/gcp-pricing/${name}`)).toHaveLength(1);
+    }
+    expect(writesFor("gcp")).toHaveLength(1);
+  });
+
+  // Names no mapping uses and a region the refresh never requests.
+  const NOWHERE = "xx-nowhere1";
+  it.each<[string, string, Table, (table: Table) => string]>([
+    [
+      "a machine the mapping does not name",
+      "compute-engine.json",
+      compute,
+      (table) => {
+        const { region } = pricedPair(table);
+        table[region]["zz-custom-4"] = 0.5;
+        return `${region}/zz-custom-4`;
+      },
+    ],
+    [
+      "a region the refresh does not request",
+      "compute-engine.json",
+      compute,
+      (table) => {
+        const { name } = pricedPair(table);
+        table[NOWHERE] = { [name]: 0.5 };
+        return `${NOWHERE}/${name}`;
+      },
+    ],
+    [
+      "a disk type the mapping does not name",
+      "persistent-disk.json",
+      disks,
+      (table) => {
+        const { region } = pricedPair(table);
+        table[region]["pd-unknown"] = 0.5;
+        return `${region}/pd-unknown`;
+      },
+    ],
+    [
+      "a storage region the refresh does not request",
+      "cloud-storage.json",
+      buckets,
+      (table) => {
+        const { name } = pricedPair(table);
+        table[NOWHERE] = { [name]: 0.5 };
+        return `${NOWHERE}/${name}`;
+      },
+    ],
+  ])("fails GCP for %s and names the entry", async (_label, fileName, shipped, add) => {
+    expect(multipliers.gcp).not.toHaveProperty(NOWHERE);
+    const table: Table = structuredClone(shipped);
+    const entry = add(table);
+    mocks.files.set(`data/gcp-pricing/${fileName}`, JSON.stringify(table));
+    await run();
+    const report = `catalog did not verify 1 existing prices: ${entry} (not in the generator mapping)`;
+    expect(errors()).toContain(`  ERROR: ${report}; no GCP files or metadata written`);
+    expect(receipts()).toEqual([{ ...CLEAN, failures: 1 }]);
+    expect(
+      mocks.write.mock.calls.some(([path]) => String(path).includes("data/gcp-pricing/")),
+    ).toBe(false);
+    // The other providers still refresh.
+    expect(writesFor("aws")).toHaveLength(1);
+    expect(writesFor("azure")).toHaveLength(1);
+    expect(process.exitCode).toBe(1);
+  });
 });
 
 describe("Azure answer selection", () => {
@@ -1007,11 +1151,30 @@ describe("Azure answer selection", () => {
   const PRICE = VM_BASE_PRICES[KEY];
   const UNCONFIRMED = { ...CLEAN, unverified: 1, unverified_skus: [`Azure VMs: ${KEY}`] };
 
-  function answerWith(items: unknown[]) {
-    azureAnswers((name) => (name === NAME ? new Response(azureBody(items)) : undefined));
+  function answerWith(items: unknown[], edit = (body: string) => body) {
+    azureAnswers((name) => (name === NAME ? new Response(edit(azureBody(items))) : undefined));
   }
+  // An item as the API returned it for this size, with the price set to the
+  // bundled one so that confirming it changes nothing.
+  const REAL = {
+    currencyCode: "USD",
+    retailPrice: 0.096,
+    unitPrice: 0.096,
+    armRegionName: "eastus",
+    location: "US East",
+    effectiveStartDate: "2021-11-01T00:00:00Z",
+    meterName: "D2s v5",
+    productName: "Virtual Machines Dsv5 Series",
+    skuName: "Standard_D2s_v5",
+    serviceName: "Virtual Machines",
+    unitOfMeasure: "1 Hour",
+    type: "Consumption",
+    armSkuName: "Standard_D2s_v5",
+  };
+  // Stands in for a number that only exists in the body text.
+  const OVERFLOW = 7777.7777;
 
-  it.each<[string, unknown[]]>([
+  it.each<[string, unknown[], ((body: string) => string)?]>([
     // Two sizes can cost the same; an answer for one must not confirm the other.
     ["items filed under another size at this size's price", [azureItem("Standard_D2s_v4", PRICE)]],
     ["an item that names no size", [azureItem(NAME, PRICE, { armSkuName: undefined })]],
@@ -1034,8 +1197,30 @@ describe("Azure answer selection", () => {
       "two prices that differ only past the fourth place",
       [azureItem(NAME, 0.096), azureItem(NAME, 0.09601)],
     ],
-  ])("keeps the bundled price, unconfirmed, for %s", async (_label, items) => {
-    answerWith(items);
+    // The right size at the bundled price, but not a pay-as-you-go hourly
+    // price in dollars for eastus.
+    [
+      "an item for another region",
+      [azureItem(NAME, PRICE, { armRegionName: "westus", location: "US West" })],
+    ],
+    ["an item in another currency", [azureItem(NAME, PRICE, { currencyCode: "EUR" })]],
+    ["a reservation price", [azureItem(NAME, PRICE, { type: "Reservation" })]],
+    ["a dev/test price", [azureItem(NAME, PRICE, { type: "DevTestConsumption" })]],
+    ["a price per month", [azureItem(NAME, PRICE, { unitOfMeasure: "1 Month" })]],
+    [
+      "an item from another service",
+      [azureItem(NAME, PRICE, { serviceName: "Virtual Machines Licenses" })],
+    ],
+    ["a price written as a string", [azureItem(NAME, PRICE, { unitPrice: String(PRICE) })]],
+    // JSON has no NaN: JSON.stringify sends it as null.
+    ["a price of NaN, sent as null", [azureItem(NAME, Number.NaN)]],
+    [
+      "a price too large for a number",
+      [azureItem(NAME, OVERFLOW)],
+      (body) => body.replaceAll(String(OVERFLOW), "1e400"),
+    ],
+  ])("keeps the bundled price, unconfirmed, for %s", async (_label, items, edit) => {
+    answerWith(items, edit);
     await run();
     expect(receipts()).toEqual([UNCONFIRMED]);
     // An answer is not a failed request, so it is not asked for again.
@@ -1052,6 +1237,14 @@ describe("Azure answer selection", () => {
 
   it.each<[string, unknown[]]>([
     ["the same price twice", [azureItem(NAME, PRICE), azureItem(NAME, PRICE)]],
+    ["an item as the API returns it", [{ ...REAL, retailPrice: PRICE, unitPrice: PRICE }]],
+    [
+      "the eastus price beside the same size elsewhere at another price",
+      [
+        azureItem(NAME, PRICE + 0.01, { armRegionName: "westus", location: "US West" }),
+        azureItem(NAME, PRICE),
+      ],
+    ],
     [
       "the Linux price beside Windows, Spot and low-priority items",
       [

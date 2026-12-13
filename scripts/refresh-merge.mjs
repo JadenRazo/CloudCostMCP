@@ -256,7 +256,7 @@ export function mergeDecision(facts, { repository, defaultBranch, now = Date.now
     pull.base?.repo?.full_name === repository && pull.base?.ref === defaultBranch,
     "the base is not the default branch",
   );
-  need(pull.draft !== true, "the pull request is a draft");
+  need(pull.draft === false, "the pull request is a draft");
   // The App that opens the pull request is also what makes its CI run. A pull
   // request raised with the workflow token, or pushed by a person, is someone
   // else's to merge. The apply step checks the login against the App it holds.
@@ -591,6 +591,7 @@ export function apply({ decision, repository, defaultBranch, appSlug, api, now }
   const current = api(pull);
   if (
     current?.state !== "open" ||
+    current.draft !== false ||
     current.head?.sha !== decision.headSha ||
     current.head?.repo?.full_name !== repository ||
     current.base?.repo?.full_name !== repository ||

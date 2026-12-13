@@ -43,7 +43,11 @@ jobs:
     # Guard so forks don't try to open PRs/issues on schedule.
     if: github.repository_owner == 'JadenRazo'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The providers have their own limits, one after another: GCP 10 minutes,
+    # AWS 3 and 3, Azure 8. Installing, building, testing and uploading take
+    # about 5 more. The limit has to cover the slowest case of all of them, or
+    # a slow provider costs the others their delivery.
+    timeout-minutes: 35
     permissions:
       contents: read
     outputs:

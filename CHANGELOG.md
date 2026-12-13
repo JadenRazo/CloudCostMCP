@@ -45,7 +45,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   unconfirmed. A size Azure answers with no items is not asked again. A price is
   confirmed only when Azure's items are filed under exactly the requested size
   and give one Linux price; an answer for another size at the same price no
-  longer confirms it.
+  longer confirms it. Each item must also be for `eastus`, the
+  `Virtual Machines` service and `Consumption` pricing, in `USD` per
+  `1 Hour`, with a numeric price, so a price for another region, currency or
+  unit cannot confirm the bundled one by matching its number.
+- Fail the GCP refresh when a generated table holds an entry the generator does
+  not check: a region the refresh does not request, or a name outside the
+  generator mapping for that table. Such an entry used to be copied forward
+  unchecked under each new verification date.
 - Fail the AWS refresh when the EC2 CSV has no Tenancy, TermType,
   CapacityStatus or Product Family column, or the RDS CSV has no Database
   Engine, Deployment Option or TermType column. A missing column used to widen

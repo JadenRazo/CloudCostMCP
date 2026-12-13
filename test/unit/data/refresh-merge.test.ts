@@ -868,6 +868,12 @@ function pullRequest(change: Json = {}): Json {
   };
 }
 
+// A pull request as an API response that leaves the draft field out.
+function withoutDraft(): Json {
+  const { draft: _draft, ...rest } = pullRequest();
+  return rest;
+}
+
 function ciRun(change: Json = {}): Json {
   return {
     id: 49200000001,
@@ -1146,6 +1152,11 @@ describe("delivery stamp", () => {
 });
 
 describe("refresh merge decision", () => {
+  it("builds every fixture pull request as ready for review", () => {
+    expect(pullRequest()).toMatchObject({ draft: false });
+    expect(withoutDraft()).not.toHaveProperty("draft");
+  });
+
   it("merges a metadata-only refresh with passing pull-request CI on the evaluated head", () => {
     expect(mergeDecision(facts(), scope)).toEqual({ action: "merge", reasons: [], ...identity });
   });
@@ -1200,6 +1211,22 @@ describe("refresh merge decision", () => {
     [
       "the pull request is a draft",
       { pulls: [pullRequest({ draft: true })] },
+      "the pull request is a draft",
+    ],
+    // Only an explicit false counts as ready for review.
+    [
+      "the pull request has no draft field",
+      { pulls: [withoutDraft()] },
+      "the pull request is a draft",
+    ],
+    [
+      "the draft field is null",
+      { pulls: [pullRequest({ draft: null })] },
+      "the pull request is a draft",
+    ],
+    [
+      "the draft field is the string false",
+      { pulls: [pullRequest({ draft: "false" })] },
       "the pull request is a draft",
     ],
     [
@@ -2811,6 +2838,8 @@ describe("refresh merge application", () => {
     ],
     ["shown with another author", pullRequest({ user: { login: "other-app[bot]", type: "Bot" } })],
     ["not returned", null],
+    ["converted to a draft", pullRequest({ draft: true })],
+    ["returned without a draft field", withoutDraft()],
   ])("does not act when the pull request was %s after evaluation", (_label, current) => {
     for (const action of ["merge", "update"]) {
       const api = applyApi({ [PULL]: current });
