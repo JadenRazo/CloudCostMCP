@@ -6,6 +6,7 @@ import {
   catalogRate,
   generateCatalog,
   machineComponents,
+  MAX_CURRENT_PRICE_AGE_MS,
   parseCatalogMappings,
   type CatalogSku,
 } from "../../../src/pricing/gcp/catalog.js";
@@ -214,6 +215,29 @@ describe("owned GCP catalog generation", () => {
     expect(() => catalogRate(item, "h", NOW)).toThrow(
       `SKU E2 Instance Core running in Iowa has missing, future or stale current pricing (${found}, checked 2026-10-08T04:00:00.000Z; "E2 Instance Core running in Iowa")`,
     );
+  });
+  // NOW is 2026-10-08T04:00:00Z. Google stamps prices daily at 08:00Z and
+  // publishes the stamp hours later, so a healthy catalog can be more than a
+  // day behind. The limit is two days.
+  it.each([
+    ["the stamp observed 28 hours old on 2026-12-13", "2026-10-07T00:00:00Z"],
+    ["a stamp one second inside two days", "2026-10-06T04:00:01Z"],
+    ["a stamp exactly two days old", "2026-10-06T04:00:00Z"],
+  ])("accepts %s", (_label, effectiveTime) => {
+    const item = sku("E2 Instance Core running in Iowa", "CPU", 3.5);
+    item.pricingInfo[0].effectiveTime = effectiveTime;
+    expect(catalogRate(item, "h", NOW)).toBe(3.5);
+  });
+  it.each([
+    ["one second past two days", "2026-10-06T03:59:59Z"],
+    ["three days old", "2026-10-05T04:00:00Z"],
+  ])("rejects a stamp %s as stale", (_label, effectiveTime) => {
+    const item = sku("E2 Instance Core running in Iowa", "CPU", 3.5);
+    item.pricingInfo[0].effectiveTime = effectiveTime;
+    expect(() => catalogRate(item, "h", NOW)).toThrow("stale current pricing");
+  });
+  it("keeps the staleness limit at two days", () => {
+    expect(MAX_CURRENT_PRICE_AGE_MS).toBe(48 * 3_600_000);
   });
   it("rejects unsupported families and invalid shape quantities", () => {
     expect(() => machineComponents("bogus-2", { cpu: 2, ram: 4 })).toThrow("Unsupported");

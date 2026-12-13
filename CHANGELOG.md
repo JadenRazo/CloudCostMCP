@@ -32,6 +32,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- Accept a GCP catalog price stamp up to 48 hours old, where the limit was 24.
+  The stamps this repository has recorded are daily, at midnight Pacific time,
+  and each is published some hours after its own time. Until then the newest
+  stamp is more than a day old, and a run in that window failed both the refresh
+  and the Health smoke test on a healthy catalog: on 2026-12-13 Cloud Storage still
+  served the stamp of 2026-12-12 08:00 UTC at 12:42 UTC. A catalog that has
+  stopped updating still fails within two days.
 - Add a Refresh delivery health check that fails once the `bot/pricing-refresh`
   pull request has been open more than 8 days, naming it and whether its diff
   holds a price table or only metadata files. Liveness had passed for seven

@@ -293,6 +293,15 @@ as `<region>/<name> (not in the generator mapping)`, and GCP fails with nothing
 written. Such an entry would otherwise be copied forward unchecked under each
 new verification date.
 
+A catalog price counts as current when its effective time is no more than 48
+hours old and not in the future. The stamps recorded so far are daily, at
+midnight Pacific time (08:00 UTC in winter, 07:00 in summer), and each is
+published some hours after its own time, service by service: on 2026-12-13
+Compute Engine's new stamp appeared between 12:12 and 12:28 UTC and Cloud
+Storage still served the previous day's at 12:42. In those hours a healthy
+catalog is more than a day behind. A catalog that has stopped updating fails the refresh and the daily
+smoke step within two days.
+
 Inspect `sources` for provider effective time, completed retrieval, page/SKU
 counts and hashes. `generated_at` records successful snapshot generation;
 `verified_at` records consumer validation. `generator_inputs` identifies the
