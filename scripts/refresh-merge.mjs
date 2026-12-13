@@ -53,6 +53,16 @@ export const PRICING_INPUT_PREFIXES = [
 ];
 
 const PUSH_TYPES = new Set(["push", "force_push", "branch_creation"]);
+// Every status GitHub's compare API gives a file.
+const FILE_STATUSES = new Set([
+  "added",
+  "removed",
+  "modified",
+  "renamed",
+  "copied",
+  "changed",
+  "unchanged",
+]);
 const MAX_FILE_BYTES = 1024 * 1024;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
 const MS_PER_DAY = 86_400_000;
@@ -95,12 +105,14 @@ export function deliveryStamp(message) {
   const run = one("Refresh-Run", /^Refresh-Run: ([1-9]\d{0,15})\/([1-9]\d{0,5})$/);
   const exit = one("Refresh-Exit", /^Refresh-Exit: (\d{1,3})$/);
   const unverified = one("Refresh-Unverified", /^Refresh-Unverified: (\d{1,6})$/);
-  if (!run || !exit || !unverified) return null;
+  const changed = one("Refresh-Changed", /^Refresh-Changed: (\d{1,6})$/);
+  if (!run || !exit || !unverified || !changed) return null;
   return {
     runId: Number(run[1]),
     runAttempt: Number(run[2]),
     exit: Number(exit[1]),
     unverified: Number(unverified[1]),
+    changed: Number(changed[1]),
   };
 }
 
@@ -326,6 +338,10 @@ export function mergeDecision(facts, { repository, defaultBranch, now = Date.now
       stamp.unverified === 0,
       `the refresh kept ${stamp.unverified} price(s) the provider did not confirm`,
     );
+    // The generator's own count, not an inference from the diff: a refresh
+    // that changed a price must deliver that price, and this controller never
+    // merges one. If the table went missing on the way, the count still says so.
+    need(stamp.changed === 0, `the refresh added or changed ${stamp.changed} price(s)`);
   }
   // Everything the refresh wrote was written between the run starting and the
   // deliver job committing it.
@@ -358,7 +374,16 @@ export function mergeDecision(facts, { repository, defaultBranch, now = Date.now
     !COMMIT.test(String(refreshRun?.headSha)) ||
     !Array.isArray(drift) ||
     drift.length >= 300 ||
-    drift.some((file) => typeof file?.filename !== "string" || file.filename === "") ||
+    drift.some(
+      (file) =>
+        typeof file?.filename !== "string" ||
+        file.filename === "" ||
+        !FILE_STATUSES.has(file.status) ||
+        // A rename or copy is two paths. With only the new one there is no
+        // telling whether a pricing input was moved out of the way.
+        ((file.status === "renamed" || file.status === "copied") &&
+          (typeof file.previous_filename !== "string" || file.previous_filename === "")),
+    ) ||
     inputDrift.behind_by !== 0
   ) {
     reasons.push(
@@ -419,7 +444,7 @@ export function mergeDecision(facts, { repository, defaultBranch, now = Date.now
     );
   }
   need(
-    Number.isSafeInteger(comparison?.behind_by),
+    Number.isSafeInteger(comparison?.behind_by) && comparison.behind_by >= 0,
     "the comparison with the default branch is incomplete",
   );
   if (reasons.length > 0) return { action: "none", reasons, ...identity };
@@ -553,7 +578,7 @@ export function evaluate({ repository, defaultBranch, api, now = Date.now() }) {
 // request and the default branch again so that it acts on exactly what was
 // evaluated, and names the evaluated head so that GitHub rejects the request
 // if the branch moves in the instant between.
-export function apply({ decision, repository, defaultBranch, appSlug, api }) {
+export function apply({ decision, repository, defaultBranch, appSlug, api, now }) {
   if (decision.action !== "merge" && decision.action !== "update")
     return { applied: false, reason: "nothing to do" };
   if (!appSlug || decision.author !== `${appSlug}[bot]`) {
@@ -580,6 +605,21 @@ export function apply({ decision, repository, defaultBranch, appSlug, api }) {
       applied: false,
       reason: `${defaultBranch} moved after the pull request was evaluated`,
     };
+  }
+  // Last read before the write: the run this decision rests on must still be
+  // the latest production refresh, finished and successful. What remains is
+  // the instant between this answer and the request below. A refresh that
+  // starts inside it has not delivered anything yet, and if it does, the
+  // pinned head makes GitHub refuse the request.
+  const latest = fetchLatestRefreshRun({ repository, branch: defaultBranch, api, now }).selected[0];
+  if (
+    !Number.isSafeInteger(decision.refreshRunId) ||
+    latest?.databaseId !== decision.refreshRunId ||
+    latest?.runAttempt !== decision.refreshRunAttempt ||
+    latest?.status !== "completed" ||
+    latest?.conclusion !== "success"
+  ) {
+    return { applied: false, reason: "the latest production refresh changed after evaluation" };
   }
   if (decision.action === "update") {
     api(`${pull}/update-branch`, "PUT", { expected_head_sha: decision.headSha });
@@ -622,7 +662,7 @@ export function confirmAndApply({ decision, repository, defaultBranch, appSlug, 
       reason: `a second evaluation no longer agrees (${differs.join(", ")}): ${again.action}`,
     };
   }
-  return apply({ decision, repository, defaultBranch, appSlug, api });
+  return apply({ decision, repository, defaultBranch, appSlug, api, now });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

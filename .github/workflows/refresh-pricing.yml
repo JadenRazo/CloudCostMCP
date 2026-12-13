@@ -53,6 +53,7 @@ jobs:
       # the artifact this attempt uploaded.
       artifact: ${{ steps.stage.outputs.artifact }}
       unverified: ${{ steps.refresh.outputs.unverified }}
+      changed_prices: ${{ steps.refresh.outputs.changed_prices }}
     steps:
       - name: Exercise recovery boundary
         if: inputs.preview && inputs.exercise-recovery && github.run_attempt == 1
@@ -104,6 +105,9 @@ jobs:
           # merge controller reads empty as "unknown", never as zero.
           unverified=$(jq -r '.unverified | select(type == "number" and . >= 0 and . == floor)' "$REFRESH_RECEIPT" 2>/dev/null || true)
           echo "unverified=$unverified" >> "$GITHUB_OUTPUT"
+          # How many prices the script itself says it added or changed.
+          changed=$(jq -r '.changed | select(type == "number" and . >= 0 and . == floor)' "$REFRESH_RECEIPT" 2>/dev/null || true)
+          echo "changed_prices=$changed" >> "$GITHUB_OUTPUT"
           exit 0
 
       - name: Build and test against refreshed data
@@ -112,8 +116,8 @@ jobs:
       - name: Summarize changes
         id: diff
         run: |
-          git diff --stat -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing > refresh-diff.txt
-          if git diff --quiet -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing; then
+          git diff HEAD --stat -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing > refresh-diff.txt
+          if git diff HEAD --quiet -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No pricing changes detected." >> "$GITHUB_STEP_SUMMARY"
           else
@@ -122,7 +126,7 @@ jobs:
               echo "## Pricing refresh detected changes"
               echo ''
               echo '```diff'
-              git diff --stat -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing
+              git diff HEAD --stat -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -142,7 +146,7 @@ jobs:
           echo "artifact=pricing-refresh-generated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/refresh-out"
           {
-            git diff --name-only -z -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing
+            git diff HEAD --name-only -z -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing
             git ls-files --others --exclude-standard -z -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing
           } | while IFS= read -r -d '' path; do
             # The refresh rewrites files in place and never deletes one. A path
@@ -325,6 +329,7 @@ jobs:
             Refresh-Run: ${{ github.run_id }}/${{ github.run_attempt }}
             Refresh-Exit: ${{ needs.refresh.outputs.exit }}
             Refresh-Unverified: ${{ needs.refresh.outputs.unverified }}
+            Refresh-Changed: ${{ needs.refresh.outputs.changed_prices }}
           title: "chore(pricing): weekly fallback refresh"
           body: |
             Automated weekly refresh of bundled fallback pricing tables.
@@ -333,6 +338,8 @@ jobs:
               `npx tsx scripts/refresh-pricing.ts --write`
             - Refresh script exit code: `${{ needs.refresh.outputs.exit }}` (anything
               other than 0 means at least one provider did not refresh)
+            - Prices the refresh script added or changed:
+              `${{ needs.refresh.outputs.changed_prices }}`
             - Prices kept without the provider confirming them:
               `${{ needs.refresh.outputs.unverified }}` (search the run log for
               "no live data")
@@ -368,8 +375,15 @@ jobs:
           REFRESH_EXIT: ${{ needs.refresh.outputs.exit }}
           REFRESH_RESULT: ${{ needs.refresh.result }}
           DELIVER_RESULT: ${{ needs.deliver.result }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          # A production dispatch from another branch refreshes that branch's
+          # files and opens nothing. Its failure is not the weekly refresh's.
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "Not the default branch ($GITHUB_REF); no issue filed."
+            exit 0
+          fi
           title="Pricing refresh failed ($(date -u +%F))"
 
           # --force makes this idempotent and, more to the point, makes it work

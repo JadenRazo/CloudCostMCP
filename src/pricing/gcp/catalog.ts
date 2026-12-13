@@ -119,7 +119,15 @@ export function catalogRate(sku: CatalogSku, expectedUnit: string, now = Date.no
   // No requested historical range: Google's latest price must be within 12h.
   // Allow 24h for API clock variation; never substitute our clock for its date.
   if (!Number.isFinite(effective) || effective > now || now - effective > 86_400_000) {
-    throw new Error(`SKU ${sku.skuId} has missing, future or stale current pricing`);
+    // Say which of the three it was. The bare message cost a morning in
+    // December 2026: the run log could not tell a retired SKU from a price
+    // scheduled for later.
+    throw new Error(
+      `SKU ${sku.skuId} has missing, future or stale current pricing ` +
+        `(${sku.pricingInfo.length} pricing entries, latest effective ` +
+        `${info?.effectiveTime ?? "absent"}, checked ${new Date(now).toISOString()}; ` +
+        `${JSON.stringify(sku.description)})`,
+    );
   }
   const expression = info!.pricingExpression;
   if (expression.usageUnit !== expectedUnit) {
