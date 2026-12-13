@@ -83,7 +83,23 @@ interface DiffEntry {
   reason?: string;
 }
 
+/**
+ * Prices kept because the provider returned nothing for that SKU.
+ *
+ * The coverage floor lets a refresh succeed with up to a fifth of a table in
+ * this state, and the metadata is still stamped as verified today. A person
+ * reading the pull request can see the "no live data" lines and judge them.
+ * The merge controller cannot, so the count travels with the delivery
+ * (REFRESH_RECEIPT below) and the controller merges only at zero.
+ */
+const unconfirmedPrices: string[] = [];
+
 function printDiff(label: string, entries: DiffEntry[]): void {
+  for (const e of entries) {
+    if (e.action === "KEEP" && e.reason === "no live data") {
+      unconfirmedPrices.push(`${label}: ${e.sku}`);
+    }
+  }
   const add = entries.filter((e) => e.action === "ADD").length;
   const chg = entries.filter((e) => e.action === "CHG").length;
   const keep = entries.filter((e) => e.action === "KEEP").length;
@@ -1147,6 +1163,7 @@ function writeProviderMetadata(
 
 export async function main() {
   refreshFailures.length = 0;
+  unconfirmedPrices.length = 0;
   sourceReceipts.clear();
   console.log(`=== CloudCostMCP Pricing Refresh — ${new Date().toISOString().split("T")[0]} ===`);
   console.log(`Mode: ${WRITE_MODE ? "WRITE" : "report-only"}\n`);
@@ -1158,6 +1175,21 @@ export async function main() {
   console.log("\n=== Done ===");
   if (!WRITE_MODE) {
     console.log("Re-run with --write to persist changes.");
+  }
+  console.log(`Prices kept without live confirmation: ${unconfirmedPrices.length}`);
+  if (process.env.REFRESH_RECEIPT) {
+    writeFileSync(
+      process.env.REFRESH_RECEIPT,
+      JSON.stringify(
+        {
+          failures: refreshFailures.length,
+          unverified: unconfirmedPrices.length,
+          unverified_skus: unconfirmedPrices,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
   }
 
   if (refreshFailures.length > 0) {

@@ -58,16 +58,20 @@ source vintage, generates tables, then builds and tests against them. Its token
 can only read the repository, its checkout keeps no credentials, and it never
 receives the App key or any token that can write. It hands the generated files
 to the `deliver` job as an artifact. The `deliver` job runs no project code and
-installs nothing: it checks out main, copies regular files from the artifact
-into the four refreshed directories, and opens or updates
-`bot/pricing-refresh`. A hidden file, or anything that is not a regular file,
-in the artifact stops it. If `deliver` fails, the run files the refresh-failure
-issue just as a failed refresh does. `deliver` can be re-run on its own while
-the artifact is kept (3 days): it takes the artifact name from the refresh job,
-so a re-run finds the files that attempt uploaded. A rates-unchanged metadata
-diff is valid only after real successful retrieval and verification. Source
-vintage is distinct from retrieval time and verification time. The 21-day
-freshness gate is unchanged.
+installs nothing: it checks out main, copies the generated files into the four
+refreshed directories, and opens or updates `bot/pricing-refresh`. Only those
+four directories are read from the artifact; anything else in it is ignored.
+Inside them, a hidden name or anything that is not a regular file stops the job
+before anything is copied, and so does an artifact of more than 200 files or
+20 MiB. The commit it pushes ends with three lines that name the run and
+attempt that produced the files, the refresh script's exit code, and how many
+prices the refresh kept without live confirmation. If `deliver` fails, the run
+files the refresh-failure issue, and the issue says whether the refresh or the
+delivery failed. `deliver` can be re-run on its own while the artifact is kept
+(3 days): it takes the artifact name from the refresh job, so a re-run finds the
+files that attempt uploaded. A rates-unchanged metadata diff is valid only after
+real successful retrieval and verification. Source vintage is distinct from
+retrieval time and verification time. The 21-day freshness gate is unchanged.
 
 When the repository variable `PRICING_BOT_CLIENT_ID` and the secret
 `PRICING_BOT_PRIVATE_KEY` are set, `deliver` opens the pull request as the
@@ -75,31 +79,60 @@ pricing App, so its pull-request CI runs without an approval. The Merge
 Verified Pricing Refresh workflow (`refresh-pricing-merge.yml`) then decides
 what to do with it. It runs main's code when CI finishes on the refresh branch
 and when a production refresh finishes on main. It reads the pull request
-through the API and never checks out or runs its content. It merges only when
-every condition in `scripts/refresh-merge.mjs` holds:
+through the API and never checks out or runs its content. The step that merges
+runs main's own copy of `scripts/refresh-merge.mjs`, which imports only Node
+built-ins and two sibling scripts. No dependencies are installed in that job, so
+no third-party code runs next to the App token. It merges only when every
+condition in `scripts/refresh-merge.mjs` holds:
 
 - The pricing App opened the pull request, it is the only open one from
   `bot/pricing-refresh` in this repository, it targets main and it is not a
   draft.
-- The App itself pushed the current head. GitHub's activity record for the
-  branch must show its newest push leaving exactly that commit, made by the
-  same App that opened the pull request. A later push by anyone else stops
-  the merge until the next refresh replaces the branch.
-- The latest production refresh on main completed successfully, which means
-  every provider refreshed. Preview dispatches do not count. The pull
-  request's head commit is not older than the start of that run.
+- The branch is one refresh commit followed only by catch-up merges of main,
+  each made on top of the commit before it. A commit of any other kind leaves
+  the pull request for the owner.
+- Every push to the branch since the refresh commit was delivered came from the
+  App that opened the pull request. GitHub's activity record for the branch
+  must show an unbroken chain of the App's pushes from the current head back to
+  the push that delivered the refresh commit. A push by anyone else, including
+  a person's **Update branch**, stops the merge until the next refresh replaces
+  the branch. GitHub's record of when the delivery push arrived must fall inside
+  the run, from 5 minutes before it started to 5 minutes after it last updated.
+  The date written in the commit does not count for this.
+- The refresh commit names the run and attempt that produced it. The run must
+  be the latest production refresh on main, and the attempt may be any attempt
+  of that run up to its latest. A re-run of `deliver` alone that finds the
+  branch already holding the same files pushes nothing, so the commit keeps the
+  earlier attempt. That refresh completed successfully, which means every
+  provider refreshed. Preview dispatches do not count.
+- The refresh script exited 0 and kept no price without live confirmation. A
+  price table passes the refresh's coverage floor when at least 80% of its
+  prices come back from the live source, and the refresh keeps the old value
+  for the rest. Any such price leaves the pull request for the owner. The run
+  log shows each one as "no live data", and the pull request body gives the
+  count.
+- Every timestamp the refresh wrote falls inside its run: no earlier than 5
+  minutes before the run started and no later than 5 minutes after the refresh
+  commit. The refresh commit itself is dated after the run started and no later
+  than 5 minutes after the run last updated.
+- No file under `src/pricing/` or `data/` changed on main since the commit the
+  refresh read, so the verification still describes main's tables. If that
+  difference cannot be listed completely, the pull request waits.
 - All three `data/*-pricing/metadata.json` files changed, so every provider was
-  re-verified, and nothing else changed. In them only verification fields
-  moved: `last_verified`, `verified_at`, `last_updated`, `generated_at`, and
-  each source's `retrieved_at`, `sha256`, `source_vintage`, `pages` and
-  `sku_count`. `last_verified` and every `retrieved_at` must move forward,
-  `last_updated` and `generated_at` must not move backwards, and no date may be
-  in the future. Every timestamp must be a real UTC instant ending in `Z`. Each
-  `retrieved_at` must fall within the day before `verified_at`, and
-  `generated_at` must not be later than it, with 5 minutes allowed for clock
-  skew. Everything else, including the
-  bundled price count, the source list, the refresh policy, the curated
-  datasets and the generator inputs, must be identical.
+  re-verified, and nothing else changed. The pull request and the comparison
+  with main must agree on that count. At both commits each file must be byte
+  for byte what the refresh writes: two-space JSON with a final newline. In
+  them only verification fields moved: `last_verified`, `verified_at`,
+  `last_updated`, `generated_at`, and each source's `retrieved_at`,
+  `sha256`, `source_vintage`, `pages` and `sku_count`. `last_verified` and
+  every `retrieved_at` must move forward, `last_updated` and `generated_at`
+  must not move backwards, and no date may be in the future. A calendar day
+  gets no allowance for clock skew. Every timestamp must be a real UTC instant
+  ending in `Z`. Each `retrieved_at` must fall within the day before
+  `verified_at`, and `generated_at` must not be later than it, with 5 minutes
+  allowed for clock skew. Everything else, including the bundled price count,
+  the source list, the refresh policy, the curated datasets and the generator
+  inputs, must be identical.
 - The newest pull-request CI run on that exact head commit passed. A CI run
   started by a dispatch does not count.
 - The branch is current with main. When it is behind, the controller updates
@@ -107,10 +140,12 @@ every condition in `scripts/refresh-merge.mjs` holds:
   at most twice; after that the pull request waits for the next refresh to
   rebuild it.
 
-The merge is a squash merge through the normal protected merge, pinned to the
-head commit that was evaluated, so a later push to the branch makes GitHub
-reject it. Branch protection is unchanged and still applies, including the
-required `ci` check and the rule that the branch is up to date.
+Before it acts, the controller reads the pull request and main again and stops
+if either changed after it decided. The merge is a squash merge through the
+normal protected merge, pinned to the head commit that was evaluated, so a later
+push to the branch makes GitHub reject it. Branch protection is unchanged and
+still applies, including the required `ci` check and the rule that the branch
+is up to date.
 
 A price change, a partial refresh or any failed condition leaves the pull
 request for the owner to review. Review its provider receipts and generated
@@ -118,7 +153,9 @@ diff before merging. The Refresh delivery check in Health names a pull request
 that has waited more than 8 days.
 
 Each controller run writes its decision and every reason to the run summary,
-and keeps them for 14 days in the `refresh-merge-<run id>` artifact. To see
+and keeps them for 14 days in the `refresh-merge-<run id>` artifact. A run
+that cannot read what it needs from GitHub records that as its reason, does
+nothing and fails. To see
 what it would decide without acting, run Merge Verified Pricing Refresh from
 main with `workflow_dispatch` and leave `apply` off, which is the default.
 With `apply` on, a manual run acts as an automatic one would.

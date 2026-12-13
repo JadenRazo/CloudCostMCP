@@ -52,6 +52,7 @@ jobs:
       # Carried as an output so a re-run of the deliver job alone still finds
       # the artifact this attempt uploaded.
       artifact: ${{ steps.stage.outputs.artifact }}
+      unverified: ${{ steps.refresh.outputs.unverified }}
     steps:
       - name: Exercise recovery boundary
         if: inputs.preview && inputs.exercise-recovery && github.run_attempt == 1
@@ -77,6 +78,7 @@ jobs:
         id: refresh
         env:
           GCP_PRICING_API_KEY: ${{ secrets.GCP_PRICING_API_KEY }}
+          REFRESH_RECEIPT: ${{ runner.temp }}/refresh-receipt.json
         # A provider-level failure exits non-zero but still writes the providers
         # that succeeded, so the job has to keep going for those changes to reach
         # a PR.
@@ -97,6 +99,11 @@ jobs:
           if [ "$code" != "0" ]; then
             echo "::warning::pricing refresh exited $code — at least one provider did not refresh"
           fi
+          # How many prices were kept without the provider confirming them.
+          # Left empty when the script did not get far enough to say, and the
+          # merge controller reads empty as "unknown", never as zero.
+          unverified=$(jq -r '.unverified | select(type == "number" and . >= 0 and . == floor)' "$REFRESH_RECEIPT" 2>/dev/null || true)
+          echo "unverified=$unverified" >> "$GITHUB_OUTPUT"
           exit 0
 
       - name: Build and test against refreshed data
@@ -256,8 +263,18 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/refresh-out"
+          dirs="src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing"
+          # The four directories hold about 300 KB in 31 files. An artifact far
+          # beyond that is not a pricing refresh, whatever it contains.
+          files=$(find "$out" -type f | wc -l)
+          bytes=$(du -sb "$out" | cut -f1)
+          if [ "$files" -gt 200 ] || [ "$bytes" -gt 20971520 ]; then
+            echo "::error::generated output is $files files and $bytes bytes, beyond what a refresh writes"; exit 1
+          fi
+          # Check everything first, then copy: nothing is applied from an
+          # artifact that fails any check.
           applied=0
-          for dir in src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing; do
+          for dir in $dirs; do
             [ -e "$out/$dir" ] || continue
             if [ -L "$out/$dir" ] || [ ! -d "$out/$dir" ]; then
               echo "::error::generated output $dir is not a directory"; exit 1
@@ -270,13 +287,16 @@ jobs:
             if [ -n "$(find "$out/$dir" -mindepth 1 -name '.*' -print -quit)" ]; then
               echo "::error::generated output under $dir contains a hidden file or directory"; exit 1
             fi
-            mkdir -p "$dir"
-            cp -R -- "$out/$dir/." "$dir/"
             applied=1
           done
           if [ "$applied" != "1" ]; then
             echo "::error::the refresh reported changes but produced no files under the refreshed paths"; exit 1
           fi
+          for dir in $dirs; do
+            [ -d "$out/$dir" ] || continue
+            mkdir -p "$dir"
+            cp -R -- "$out/$dir/." "$dir/"
+          done
           git status --short -- src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing
 
       - name: Open pricing refresh PR
@@ -285,7 +305,16 @@ jobs:
         with:
           token: ${{ steps.app-token.outputs.token || github.token }}
           branch: bot/pricing-refresh
-          commit-message: "chore(pricing): weekly fallback refresh"
+          # The trailers say which run and attempt produced these files, how
+          # the refresh script ended, and how many prices it kept without the
+          # provider confirming them. scripts/refresh-merge.mjs reads them from
+          # this commit and merges only what the latest clean run delivered.
+          commit-message: |
+            chore(pricing): weekly fallback refresh
+
+            Refresh-Run: ${{ github.run_id }}/${{ github.run_attempt }}
+            Refresh-Exit: ${{ needs.refresh.outputs.exit }}
+            Refresh-Unverified: ${{ needs.refresh.outputs.unverified }}
           title: "chore(pricing): weekly fallback refresh"
           body: |
             Automated weekly refresh of bundled fallback pricing tables.
@@ -294,6 +323,9 @@ jobs:
               `npx tsx scripts/refresh-pricing.ts --write`
             - Refresh script exit code: `${{ needs.refresh.outputs.exit }}` (anything
               other than 0 means at least one provider did not refresh)
+            - Prices kept without the provider confirming them:
+              `${{ needs.refresh.outputs.unverified }}` (search the run log for
+              "no live data")
             - Build and tests ran against the refreshed data in this run:
               ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           add-paths: |
@@ -343,8 +375,12 @@ jobs:
           body="The weekly pricing refresh workflow did not complete cleanly."
           body="$body"$'\n\n'"Refresh script exit code: \`${REFRESH_EXIT:-(step did not run)}\`"
           body="$body"$'\n'"Run logs: $RUN_URL"
-          if [ "$REFRESH_RESULT" = "failure" ]; then
+          if [ "$REFRESH_RESULT" = "failure" ] && [ -z "${REFRESH_EXIT:-}" ]; then
+            body="$body"$'\n\n'"The refresh job failed before the refresh script ran. Nothing was refreshed; the run log shows the step that failed first."
+          elif [ "$REFRESH_RESULT" = "failure" ] && [ "$REFRESH_EXIT" != "0" ]; then
             body="$body"$'\n\n'"One or more providers could not be refreshed, so their bundled data is older than its metadata may suggest."
+          elif [ "$REFRESH_RESULT" = "failure" ]; then
+            body="$body"$'\n\n'"Every provider refreshed, but a later step of the refresh job failed (the build, the tests, or staging the generated files)."
           else
             # The refresh itself was clean; say so instead of blaming a provider.
             body="$body"$'\n\n'"The providers refreshed, but the pull request could not be opened (deliver job: $DELIVER_RESULT). Re-run the failed job from the run page; the generated files are kept for 3 days."

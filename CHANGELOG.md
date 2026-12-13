@@ -17,12 +17,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
-- Merge the weekly pricing refresh pull request automatically, but only when
-  the refresh succeeded for every provider, only verification fields in the
-  three `metadata.json` files changed and pull-request CI passed on that head.
-  Price changes, partial refreshes and anything else still wait for the owner.
-  The job that installs dependencies and calls providers is now read-only; a
-  separate job that runs no project code opens the pull request.
+- Merge the weekly pricing refresh pull request automatically when it holds
+  only the App's commit from the latest clean refresh, every price was
+  confirmed live, only verification fields in the three `metadata.json` files
+  changed and pull-request CI passed. Everything else still waits for the
+  owner. The job that installs dependencies and calls providers is now
+  read-only; a separate job that runs no project code opens the pull request.
 
 ### Fixed
 

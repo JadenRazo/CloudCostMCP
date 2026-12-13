@@ -17,6 +17,13 @@ name: Merge Verified Pricing Refresh
 # the head that was evaluated, so a later push is rejected by GitHub. Branch
 # protection is unchanged and still decides whether the merge is allowed.
 #
+# The step that holds the App token does run a repository script, and that is
+# deliberate. It is the default branch's own copy, protected like this file,
+# and it imports nothing but Node built-ins and its two sibling scripts: no
+# npm install happens in this job, so no third-party code ever shares a
+# process with the token. Keeping the merge in the tested script is worth
+# more than moving it into shell here.
+#
 # To turn this off, delete the PRICING_BOT_CLIENT_ID repository variable. The
 # refresh then opens its pull request with the workflow token again and this
 # controller declines it.
@@ -100,6 +107,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: node scripts/refresh-merge.mjs apply
 
       - name: Retain the decision

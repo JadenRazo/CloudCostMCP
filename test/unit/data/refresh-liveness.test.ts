@@ -76,6 +76,22 @@ describe("refresh liveness run selection", () => {
     ).toMatchObject({ status: "queued", conclusion: null });
   });
 
+  it("reports the attempt and last update the merge controller binds a delivery to", () => {
+    const retried = { ...current, run_attempt: 2, updated_at: "2026-10-07T07:58:10Z" };
+    expect(selectLatestRefreshRun([old, retried], scope)).toEqual([
+      {
+        databaseId: current.id,
+        createdAt: current.created_at,
+        conclusion: "success",
+        headSha: current.head_sha,
+        runAttempt: 2,
+        status: "completed",
+        updatedAt: "2026-10-07T07:58:10Z",
+        workflowId: scope.workflowId,
+      },
+    ]);
+  });
+
   it("reports an empty scope rather than accepting another branch's success", () => {
     expect(selectLatestRefreshRun([{ ...current, head_branch: "preview" }], scope)).toEqual([]);
   });

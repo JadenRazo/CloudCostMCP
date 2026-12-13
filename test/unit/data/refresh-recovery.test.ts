@@ -287,8 +287,13 @@ describe("workflow recovery and preview contract", () => {
     const run = jobs.deliver.steps.find((s) => s.name === "Apply generated files")?.run ?? "";
     expect(run).toContain("set -euo pipefail");
     expect(run).toContain(
-      "for dir in src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing; do",
+      'dirs="src/pricing data/aws-pricing data/azure-pricing data/gcp-pricing"',
     );
+    // One loop checks every directory, a second copies them: nothing is copied
+    // from an artifact that fails any check.
+    expect(run.match(/for dir in \$dirs; do/g)).toHaveLength(2);
+    expect(run).toContain('if [ "$files" -gt 200 ] || [ "$bytes" -gt 20971520 ]; then');
+    expect(run.indexOf('"$files" -gt 200')).toBeLessThan(run.indexOf("cp -R"));
     expect(run).toContain('if [ -L "$out/$dir" ] || [ ! -d "$out/$dir" ]; then');
     expect(run).toContain('if [ -n "$(find "$out/$dir" ! -type f ! -type d -print -quit)" ]; then');
     expect(run).toContain('contains something that is not a regular file"; exit 1');
@@ -332,8 +337,12 @@ describe("workflow recovery and preview contract", () => {
     expect(upload?.with?.["include-hidden-files"]).toBe(false);
     const download = jobs.deliver.steps.find((s) => s.name === "Download generated files");
     expect(download?.with?.name).toBe("${{ needs.refresh.outputs.artifact }}");
-    // A re-run of deliver alone has a new attempt number; it must not pick the name.
-    expect(JSON.stringify(jobs.deliver)).not.toContain("run_attempt");
+    // A re-run of deliver alone has a new attempt number. The refresh commit
+    // names that attempt, but the artifact is never looked up by it.
+    expect(JSON.stringify(download)).not.toContain("run_attempt");
+    const open = jobs.deliver.steps.find((s) => s.name === "Open pricing refresh PR");
+    expect(JSON.stringify(jobs.deliver).match(/run_attempt/g)).toHaveLength(1);
+    expect(String(open?.with?.["commit-message"])).toContain("${{ github.run_attempt }}");
   });
 
   it("dispatches fallback CI only for previews and pull requests opened without the App", () => {

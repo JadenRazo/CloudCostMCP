@@ -40,7 +40,11 @@ export function selectLatestRefreshRun(runs, { branch, workflowId, now = Date.no
       createdAt: latest.created_at,
       conclusion: latest.conclusion,
       headSha: latest.head_sha,
+      // The merge controller ties a pull request to the exact attempt that
+      // delivered it, and to the span of time that attempt could have written in.
+      runAttempt: latest.run_attempt,
       status: latest.status,
+      updatedAt: latest.updated_at,
       workflowId: latest.workflow_id,
     },
   ];

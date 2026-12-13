@@ -227,3 +227,65 @@ describe("pricing refresh certification", () => {
     expect(writesFor("aws")).toHaveLength(0);
   });
 });
+
+// The refresh workflow reads this receipt to tell the merge controller how many
+// prices the refresh kept without the provider confirming them.
+describe("refresh receipt", () => {
+  const RECEIPT = "/virtual/refresh-receipt.json";
+  const receipts = () =>
+    mocks.write.mock.calls.filter(([path]) => path === RECEIPT).map(([, body]) => JSON.parse(body));
+
+  beforeEach(() => {
+    process.env.REFRESH_RECEIPT = RECEIPT;
+  });
+  afterEach(() => {
+    delete process.env.REFRESH_RECEIPT;
+  });
+
+  it("writes no receipt unless asked to", async () => {
+    delete process.env.REFRESH_RECEIPT;
+    await run();
+    expect(receipts()).toEqual([]);
+  });
+
+  it("reports a clean refresh as no failures and no unconfirmed prices", async () => {
+    await run();
+    expect(receipts()).toEqual([{ failures: 0, unverified: 0, unverified_skus: [] }]);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("counts and names prices kept because the provider returned nothing", async () => {
+    const missing = Object.keys(EC2_BASE_PRICES).slice(0, 2);
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (!url.includes("AmazonEC2")) return original(url);
+      const rows = awsCsv()
+        .split("\n")
+        .filter((row) => !missing.some((sku) => row.includes(`,${sku},`)));
+      return new Response(rows.join("\n"));
+    });
+    await run();
+    expect(receipts()).toEqual([
+      {
+        failures: 0,
+        unverified: 2,
+        unverified_skus: missing.map((sku) => `AWS EC2: ${sku}`),
+      },
+    ]);
+    // Within the coverage floor the refresh still succeeds and stamps AWS as
+    // verified, which is why the count has to travel with the delivery.
+    expect(process.exitCode).toBe(0);
+    expect(writesFor("aws")).toHaveLength(1);
+  });
+
+  it("reports a provider failure", async () => {
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation((url: string) =>
+      url.includes("azure.com") ? Promise.reject(new Error("unavailable")) : original(url),
+    );
+    await run();
+    const [receipt] = receipts();
+    expect(receipt.failures).toBeGreaterThan(0);
+    expect(process.exitCode).toBe(1);
+  });
+});
