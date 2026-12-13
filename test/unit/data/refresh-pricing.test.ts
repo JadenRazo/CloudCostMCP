@@ -263,6 +263,7 @@ describe("Azure size names", () => {
 const EC2_COLUMNS = [
   "SKU",
   "TermType",
+  "Unit",
   "PricePerUnit",
   "Currency",
   "Product Family",
@@ -277,6 +278,7 @@ const EC2_COLUMNS = [
 const RDS_COLUMNS = [
   "SKU",
   "TermType",
+  "Unit",
   "PricePerUnit",
   "Currency",
   "Product Family",
@@ -290,6 +292,7 @@ const RDS_COLUMNS = [
 type Row = Record<string, string>;
 const EC2_ROW: Row = {
   TermType: "OnDemand",
+  Unit: "Hrs",
   Currency: "USD",
   "Product Family": "Compute Instance",
   Location: "US East (N. Virginia)",
@@ -301,6 +304,7 @@ const EC2_ROW: Row = {
 };
 const RDS_ROW: Row = {
   TermType: "OnDemand",
+  Unit: "Hrs",
   Currency: "USD",
   "Product Family": "Database Instance",
   Location: "US East (N. Virginia)",
@@ -1281,10 +1285,11 @@ describe("AWS bulk CSV columns", () => {
   it("uses the column names of the real files", () => {
     expect(EC2_COLUMNS).toContain("CapacityStatus");
     expect(EC2_COLUMNS).not.toContain("Capacity Status");
-    expect(ec2Csv().split("\n")[2]).toMatch(/^"SKU","TermType","PricePerUnit",/);
+    expect(ec2Csv().split("\n")[2]).toMatch(/^"SKU","TermType","Unit","PricePerUnit","Currency",/);
+    expect(rdsCsv().split("\n")[2]).toMatch(/^"SKU","TermType","Unit","PricePerUnit","Currency",/);
   });
 
-  it.each(["Tenancy", "TermType", "CapacityStatus", "Product Family"])(
+  it.each(["Tenancy", "TermType", "CapacityStatus", "Product Family", "Unit", "Currency"])(
     "fails the provider when the EC2 file has no %s column",
     async (column) => {
       awsServes({ ec2: ec2Csv(undefined, { drop: [column] }) });
@@ -1296,7 +1301,7 @@ describe("AWS bulk CSV columns", () => {
     },
   );
 
-  it.each(["Database Engine", "Deployment Option", "TermType"])(
+  it.each(["Database Engine", "Deployment Option", "TermType", "Unit", "Currency"])(
     "fails the provider when the RDS file has no %s column",
     async (column) => {
       awsServes({ rds: rdsCsv(undefined, { drop: [column] }) });
@@ -1367,6 +1372,139 @@ describe("AWS bulk CSV columns", () => {
       awsServes({ ec2: ec2Csv(reserved(), shape) });
       await run();
       expectAwsFailed();
+    });
+  });
+
+  describe("unit, currency and price format", () => {
+    const rdsBundledLine = `  ${JSON.stringify(RDS_SKU)}: ${RDS_BASE_PRICES[RDS_SKU]},`;
+    const ec2BundledLine = `  ${JSON.stringify(EC2_SKU)}: ${EC2_BASE_PRICES[EC2_SKU]},`;
+
+    it("reads the ten-decimal prices AWS writes", async () => {
+      expect(perUnit(0.634)).toBe("0.6340000000");
+      for (const csv of [ec2Csv(), rdsCsv()]) {
+        const rows = csv.split("\n").slice(3).filter(Boolean);
+        expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) expect(row).toMatch(/,"\d+\.\d{10}",/);
+      }
+      await run();
+      expect(receipts()).toEqual([CLEAN]);
+      expect(process.exitCode).toBe(0);
+    });
+
+    it("takes a changed price written with ten decimals", async () => {
+      // 0.634 is not the bundled price of the first size in either table.
+      expect(EC2_BASE_PRICES[EC2_SKU]).not.toBe(0.634);
+      expect(RDS_BASE_PRICES[RDS_SKU]).not.toBe(0.634);
+      const ec2 = ec2Rows().map((row) =>
+        row["Instance Type"] === EC2_SKU ? { ...row, PricePerUnit: "0.6340000000" } : row,
+      );
+      const rds = rdsRows().map((row) =>
+        row["Instance Type"] === RDS_SKU ? { ...row, PricePerUnit: "0.6340000000" } : row,
+      );
+      awsServes({ ec2: ec2Csv(ec2), rds: rdsCsv(rds) });
+      await run();
+      expect(receipts()).toEqual([{ ...CLEAN, changed: 2 }]);
+      const table = written("src/pricing/aws/fallback-data.ts")[0];
+      expect(table).toContain(`  ${JSON.stringify(EC2_SKU)}: 0.634,`);
+      expect(table).toContain(`  ${JSON.stringify(RDS_SKU)}: 0.634,`);
+    });
+
+    // A cheaper row that is not an hourly USD price must not stand in for one.
+    it.each<[string, Row]>([
+      ["a row priced per quantity", { Unit: "Quantity" }],
+      ["a row in lower case hours", { Unit: "hrs" }],
+      ["a row with no unit", { Unit: "" }],
+      ["a row in another currency", { Currency: "CNY" }],
+      ["a row with no currency", { Currency: "" }],
+    ])("keeps the hourly USD EC2 price beside %s", async (_label, change) => {
+      const cheaper = ec2Row(EC2_SKU, EC2_BASE_PRICES[EC2_SKU] / 2, change);
+      awsServes({ ec2: ec2Csv([...ec2Rows(), cheaper]) });
+      await run();
+      expect(receipts()).toEqual([CLEAN]);
+      expect(written("src/pricing/aws/fallback-data.ts")[0]).toContain(ec2BundledLine);
+      expect(process.exitCode).toBe(0);
+    });
+
+    // The RDS file prices storage, IOPS and serverless capacity in the same
+    // rows as instances, under other units.
+    it.each<[string, Row]>([
+      ["storage per GB-month", { Unit: "GB-Mo" }],
+      ["IOPS per month", { Unit: "IOPS-Mo" }],
+      ["serverless capacity per ACU-hour", { Unit: "ACU-hour" }],
+      ["a price per vCPU-hour", { Unit: "vCPU-hour" }],
+      ["another currency", { Currency: "CNY" }],
+    ])("keeps the hourly USD RDS price beside a cheaper row for %s", async (_label, change) => {
+      const cheaper = rdsRow(RDS_SKU, RDS_BASE_PRICES[RDS_SKU] / 4, change);
+      awsServes({ rds: rdsCsv([...rdsRows(), cheaper]) });
+      await run();
+      expect(receipts()).toEqual([CLEAN]);
+      expect(written("src/pricing/aws/fallback-data.ts")[0]).toContain(rdsBundledLine);
+      expect(process.exitCode).toBe(0);
+    });
+
+    it("leaves a size unconfirmed when its only row is in another unit", async () => {
+      const rows = rdsRows().map((row) =>
+        row["Instance Type"] === RDS_SKU ? { ...row, Unit: "GB-Mo" } : row,
+      );
+      awsServes({ rds: rdsCsv(rows) });
+      await run();
+      expect(receipts()).toEqual([
+        { ...CLEAN, unverified: 1, unverified_skus: [`AWS RDS: ${RDS_SKU}`] },
+      ]);
+      expect(written("src/pricing/aws/fallback-data.ts")[0]).toContain(rdsBundledLine);
+    });
+
+    // parseFloat reads the leading number of any text, so the first two would
+    // have matched the bundled price exactly and the third would have read as
+    // 0.01. None of them is a price.
+    const malformed = (price: number) => [
+      `${perUnit(price)} per GB`,
+      `${perUnit(price)}abc`,
+      "1e-2",
+      "",
+      "-0.01",
+    ];
+
+    it.each(malformed(EC2_BASE_PRICES[EC2_SKU]))(
+      "leaves an EC2 size unconfirmed when its only row is priced %j",
+      async (price) => {
+        const rows = ec2Rows().map((row) =>
+          row["Instance Type"] === EC2_SKU ? { ...row, PricePerUnit: price } : row,
+        );
+        awsServes({ ec2: ec2Csv(rows) });
+        await run();
+        expect(receipts()).toEqual([
+          { ...CLEAN, unverified: 1, unverified_skus: [`AWS EC2: ${EC2_SKU}`] },
+        ]);
+        // One size is within the coverage floor: AWS is still written, with the
+        // bundled price kept.
+        expect(process.exitCode).toBe(0);
+        expect(written("src/pricing/aws/fallback-data.ts")[0]).toContain(ec2BundledLine);
+      },
+    );
+
+    it.each(malformed(RDS_BASE_PRICES[RDS_SKU]))(
+      "leaves an RDS size unconfirmed when its only row is priced %j",
+      async (price) => {
+        const rows = rdsRows().map((row) =>
+          row["Instance Type"] === RDS_SKU ? { ...row, PricePerUnit: price } : row,
+        );
+        awsServes({ rds: rdsCsv(rows) });
+        await run();
+        expect(receipts()).toEqual([
+          { ...CLEAN, unverified: 1, unverified_skus: [`AWS RDS: ${RDS_SKU}`] },
+        ]);
+        expect(process.exitCode).toBe(0);
+        expect(written("src/pricing/aws/fallback-data.ts")[0]).toContain(rdsBundledLine);
+      },
+    );
+
+    it("ignores a malformed cheaper row and keeps the plain one", async () => {
+      const cheaper = ec2Row(EC2_SKU, 0, { PricePerUnit: "0.0001 per GB" });
+      awsServes({ ec2: ec2Csv([...ec2Rows(), cheaper]) });
+      await run();
+      expect(receipts()).toEqual([CLEAN]);
+      expect(written("src/pricing/aws/fallback-data.ts")[0]).toContain(ec2BundledLine);
     });
   });
 });

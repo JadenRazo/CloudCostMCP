@@ -24,9 +24,15 @@ name: Merge Verified Pricing Refresh
 # process with the token. Keeping the merge in the tested script is worth
 # more than moving it into shell here.
 #
-# To turn this off, delete the PRICING_BOT_CLIENT_ID repository variable. The
-# refresh then opens its pull request with the workflow token again and this
-# controller declines it.
+# To turn this off, delete the PRICING_REFRESH_APP_CLIENT_ID repository
+# variable. The refresh then opens its pull request with the workflow token
+# again and this controller declines it.
+#
+# The credential names are new with the job split, on purpose. Revisions of
+# Refresh Pricing from before the split read PRICING_BOT_CLIENT_ID and
+# PRICING_BOT_PRIVATE_KEY in the same job that installs dependencies, and a
+# re-run of one of those runs uses its old workflow file. Those names must
+# never be created, so an old revision finds nothing to mint a token with.
 
 on:
   workflow_run:
@@ -107,11 +113,11 @@ jobs:
         if: >-
           ${{ (steps.decide.outputs.action == 'merge' || steps.decide.outputs.action == 'update') &&
               (github.event_name == 'workflow_run' || inputs.apply) &&
-              vars.PRICING_BOT_CLIENT_ID != '' }}
+              vars.PRICING_REFRESH_APP_CLIENT_ID != '' }}
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          client-id: ${{ vars.PRICING_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.PRICING_BOT_PRIVATE_KEY }}
+          client-id: ${{ vars.PRICING_REFRESH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PRICING_REFRESH_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
 

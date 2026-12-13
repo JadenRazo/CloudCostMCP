@@ -569,6 +569,8 @@ async function refreshGcpPricing(): Promise<void> {
 const AWS_BULK_BASE = "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws";
 const AWS_REFRESH_REGION = "us-east-1";
 const AWS_CSV_TIMEOUT_MS = 180_000;
+// A price field that is a decimal number and nothing else.
+const PLAIN_PRICE = /^\d+(\.\d+)?$/;
 
 /**
  * Stream the EC2 CSV for a region and return a map of instanceType -> Linux
@@ -603,6 +605,8 @@ async function fetchAwsEc2Prices(region: string): Promise<Map<string, number>> {
     let colTermType = -1;
     let colCapacityStatus = -1;
     let colProductFamily = -1;
+    let colUnit = -1;
+    let colCurrency = -1;
     let colPrice = -1;
 
     while (true) {
@@ -635,13 +639,24 @@ async function fetchAwsEc2Prices(region: string): Promise<Map<string, number>> {
               // returned the same 107 prices. Both spellings are accepted.
               else if (n === "CapacityStatus" || n === "Capacity Status") colCapacityStatus = h;
               else if (n === "Product Family") colProductFamily = h;
+              else if (n === "Unit") colUnit = h;
+              else if (n === "Currency") colCurrency = h;
               else if (n === "PricePerUnit" || n === "Price Per Unit") colPrice = h;
             }
             if (colInstanceType === -1 || colOS === -1 || colPrice === -1) return prices;
             // Each filter below used to apply only if its column was found, so
             // a renamed header silently widened the selection to rows that are
             // not the price being verified (dedicated tenancy, reservations).
-            if ([colTenancy, colTermType, colCapacityStatus, colProductFamily].includes(-1)) {
+            if (
+              [
+                colTenancy,
+                colTermType,
+                colCapacityStatus,
+                colProductFamily,
+                colUnit,
+                colCurrency,
+              ].includes(-1)
+            ) {
               throw new Error("AWS EC2 CSV is missing a column the price selection needs");
             }
             headerFound = true;
@@ -656,10 +671,14 @@ async function fetchAwsEc2Prices(region: string): Promise<Map<string, number>> {
         if (colTermType !== -1 && fields[colTermType] !== "OnDemand") continue;
         if (colCapacityStatus !== -1 && fields[colCapacityStatus] !== "Used") continue;
         if ((fields[colOS] ?? "") !== "Linux") continue;
+        if (fields[colUnit] !== "Hrs" || fields[colCurrency] !== "USD") continue;
 
         const instanceType = fields[colInstanceType] ?? "";
         const rawPrice = fields[colPrice] ?? "";
-        if (!instanceType || !rawPrice) continue;
+        // parseFloat reads the leading digits of anything, so "0.0116 per GB"
+        // would have matched a bundled 0.0116. The field has to be a number
+        // and nothing else.
+        if (!instanceType || !PLAIN_PRICE.test(rawPrice)) continue;
         const p = parseFloat(rawPrice);
         if (!isFinite(p) || p <= 0) continue;
 
@@ -720,6 +739,8 @@ async function fetchAwsRdsPrices(region: string): Promise<Map<string, number>> {
     let colEngine = -1;
     let colDeployment = -1;
     let colTermType = -1;
+    let colUnit = -1;
+    let colCurrency = -1;
     let colPrice = -1;
 
     while (true) {
@@ -744,12 +765,14 @@ async function fetchAwsRdsPrices(region: string): Promise<Map<string, number>> {
               else if (n === "Database Engine") colEngine = h;
               else if (n === "Deployment Option") colDeployment = h;
               else if (n === "TermType") colTermType = h;
+              else if (n === "Unit") colUnit = h;
+              else if (n === "Currency") colCurrency = h;
               else if (n === "PricePerUnit" || n === "Price Per Unit") colPrice = h;
             }
             if (colInstanceType === -1 || colPrice === -1) return prices;
             // Without these the cheapest row of any engine or deployment
             // would stand in for PostgreSQL Single-AZ.
-            if ([colEngine, colDeployment, colTermType].includes(-1)) {
+            if ([colEngine, colDeployment, colTermType, colUnit, colCurrency].includes(-1)) {
               throw new Error("AWS RDS CSV is missing a column the price selection needs");
             }
             headerFound = true;
@@ -763,9 +786,15 @@ async function fetchAwsRdsPrices(region: string): Promise<Map<string, number>> {
         if (colEngine !== -1 && fields[colEngine] !== "PostgreSQL") continue;
         if (colDeployment !== -1 && fields[colDeployment] !== "Single-AZ") continue;
 
+        // The RDS file also prices storage, IOPS and serverless capacity, per
+        // GB-month and other units. Only an hourly USD row is an instance price.
+        if (fields[colUnit] !== "Hrs" || fields[colCurrency] !== "USD") continue;
+
         const instanceType = fields[colInstanceType] ?? "";
-        const p = parseFloat(fields[colPrice] ?? "");
-        if (!instanceType || !isFinite(p) || p <= 0) continue;
+        const rawPrice = fields[colPrice] ?? "";
+        if (!instanceType || !PLAIN_PRICE.test(rawPrice)) continue;
+        const p = parseFloat(rawPrice);
+        if (!isFinite(p) || p <= 0) continue;
         // Same min-reduction as EC2: pick the cheapest matching row to avoid
         // license/storage variants inflating the fallback table.
         const existing = prices.get(instanceType);
@@ -957,11 +986,12 @@ const AZURE_REGION = "eastus";
 // until the timeout). Failed requests are asked again after the first pass.
 const AZURE_RETRY_ROUNDS = 2;
 const AZURE_RETRY_PAUSE_MS = 30_000;
-// The refresh job has 20 minutes for everything, and the build, the tests and
-// the upload of whatever did refresh still have to run after Azure. A provider
-// that hangs must not take the other two providers' delivery down with it, so
-// all Azure requests share one budget, and a size still unanswered when it
-// runs out is kept as unconfirmed.
+// The build, the tests and the upload of whatever did refresh still have to
+// run after Azure, inside the job's time limit. A provider that hangs must not
+// take the other two providers' delivery down with it, so all Azure requests
+// share one budget, and a size still unanswered when it runs out is kept as
+// unconfirmed. The budget stops new requests; one already under way can run
+// to its own timeout and its retry waits (a few seconds) past the deadline.
 const AZURE_BUDGET_MS = 8 * 60_000;
 const AZURE_REQUEST_TIMEOUT_MS = 30_000;
 

@@ -78,11 +78,27 @@ rounding; otherwise the bundled price is kept as "no live data". The Azure
 metadata lists its sources in the order of the price table, so a size answered
 in a later round does not reorder them.
 
+AWS prices come from the EC2 and RDS bulk CSV files for `us-east-1`. An EC2
+price is the cheapest row for its instance type with product family
+`Compute Instance`, tenancy `Shared`, term `OnDemand`, capacity status `Used`
+and operating system `Linux`. An RDS price is the cheapest `OnDemand` row for
+its instance type with engine `PostgreSQL` and deployment `Single-AZ`. In both
+files a row counts only when its unit is `Hrs`, its currency is `USD` and its
+price is a plain decimal number above zero, such as `0.6340000000`. A price
+with anything after the number (`0.0116 per GB`), an exponent (`1e-2`) or a
+sign is not read, and neither is an RDS row priced per `GB-Mo`, `IOPS-Mo`,
+`ACU-hour` or `vCPU-hour`. A file without one of the columns these rules read
+fails AWS, and no AWS file is written. A size with no row that passes keeps its
+bundled price as "no live data".
+
 The providers run one after another, each with its own limit: GCP 10 minutes,
-AWS 3 minutes for each of its two files, and Azure 8 minutes plus one request.
-The `refresh` job's 35 minute limit covers their sum with time left for
-installing, building, testing and uploading; a test fails if a provider limit is
-raised without the job limit.
+AWS 3 minutes for each of its two files, and Azure 8 minutes. These limits are
+deadlines on requests. A request already under way at the Azure deadline can run
+to its own 30 second timeout, plus a few seconds of retry waits. The `refresh`
+job's 35 minute limit covers their sum with time left for installing, building,
+testing and uploading. A test reads the provider limits from the source, adds
+one Azure request timeout to their sum, and fails unless the job limit is more
+than five minutes longer than that total.
 
 The `refresh` job's token can only read the repository, its checkout keeps no
 credentials, and it never receives the App key or any token that can write. It
@@ -105,19 +121,20 @@ files that attempt uploaded. A rates-unchanged metadata diff is valid only after
 real successful retrieval and verification. Source vintage is distinct from
 retrieval time and verification time. The 21-day freshness gate is unchanged.
 
-When the repository variable `PRICING_BOT_CLIENT_ID` and the secret
-`PRICING_BOT_PRIVATE_KEY` are set, `deliver` opens the pull request as the
-pricing App, so its pull-request CI runs without an approval. The Merge Verified
-Pricing Refresh workflow (`refresh-pricing-merge.yml`) then decides what to do
-with it. It runs main's code when CI finishes on the refresh branch and when a
-production refresh finishes on main. The controller job and `deliver` both start
-with a step that stops unless the run is on exactly `refs/heads/main`, because a
-workflow condition compares branch names without regard to case. The controller
-reads the pull request through the API and never checks out or runs its content.
-The step that merges runs main's own copy of `scripts/refresh-merge.mjs`, which
-imports only Node built-ins and two sibling scripts. No dependencies are
-installed in that job, so no third-party code runs next to the App token. It
-merges only when every condition in `scripts/refresh-merge.mjs` holds:
+When the repository variable `PRICING_REFRESH_APP_CLIENT_ID` and the secret
+`PRICING_REFRESH_APP_PRIVATE_KEY` are set, `deliver` opens the pull request as
+the pricing App, so its pull-request CI runs without an approval. The Merge
+Verified Pricing Refresh workflow (`refresh-pricing-merge.yml`) then decides
+what to do with it. It runs main's code when CI finishes on the refresh branch
+and when a production refresh finishes on main. The controller job and `deliver`
+both start with a step that stops unless the run is on exactly
+`refs/heads/main`, because a workflow condition compares branch names without
+regard to case. The controller reads the pull request through the API and never
+checks out or runs its content. The step that merges runs main's own copy of
+`scripts/refresh-merge.mjs`, which imports only Node built-ins and two sibling
+scripts. No dependencies are installed in that job, so no third-party code runs
+next to the App token. It merges only when every condition in
+`scripts/refresh-merge.mjs` holds:
 
 - The pricing App opened the pull request, it is the only open one from
   `bot/pricing-refresh` in this repository, it targets main and it is not a
@@ -179,8 +196,10 @@ merges only when every condition in `scripts/refresh-merge.mjs` holds:
   GitHub lists the pull requests the run belongs to, for this one against main.
   A CI run started by a dispatch does not count. GitHub sometimes leaves that
   list empty. Such a run is accepted on commit-level evidence alone: its
-  repository, branch, head commit, event and workflow are checked. Branch
-  protection's required `ci` check is the final check.
+  repository, branch, head commit, event and workflow are checked. Every CI
+  run GitHub lists for the head must name its commit, event, workflow file,
+  run id and start time: a run that lacks one could be the newest, so the pull
+  request waits. Branch protection's required `ci` check is the final check.
 - The branch is current with main. When it is behind, the controller updates
   the branch and decides again when CI finishes on the new head. It does this
   at most twice; after that the pull request waits for the next refresh to
@@ -207,15 +226,18 @@ diff before merging. The Refresh delivery check in Health names a pull request
 that has waited more than 8 days.
 
 Each controller run writes its decision and every reason to the run summary, and
-keeps them for 14 days in the `refresh-merge-<run id>` artifact. A run that
+keeps them for 14 days in the `refresh-merge-<run id>` artifact. When the
+second decision before acting differs from the first, its reasons follow the
+`Not applied` line in the summary, and `refresh-merge.json` in the artifact
+keeps that decision whole as `secondDecision`. A run that
 cannot read what it needs from GitHub records that as its reason, does nothing
 and fails. To see what it would decide without acting, run Merge Verified
 Pricing Refresh from main with `workflow_dispatch` and leave `apply` off, which
 is the default. With `apply` on, a manual run acts as an automatic one would.
 
-To turn automatic merging off, delete the `PRICING_BOT_CLIENT_ID` variable.
-The refresh then opens its pull request with GITHUB_TOKEN as described below,
-and the controller leaves that pull request alone.
+To turn automatic merging off, delete the `PRICING_REFRESH_APP_CLIENT_ID`
+variable. The refresh then opens its pull request with GITHUB_TOKEN as described
+below, and the controller leaves that pull request alone.
 
 ### One-time App setup
 
@@ -224,8 +246,20 @@ and the controller leaves that pull request alone.
    Pull requests (read and write). GitHub adds Metadata (read) itself.
 3. Allow it to be installed only on this account, then install it on this
    repository only.
-4. Store its client ID as the repository variable `PRICING_BOT_CLIENT_ID` and
-   a private key as the repository secret `PRICING_BOT_PRIVATE_KEY`.
+4. Store its client ID as the repository variable
+   `PRICING_REFRESH_APP_CLIENT_ID` and a private key as the repository secret
+   `PRICING_REFRESH_APP_PRIVATE_KEY`.
+
+These names are new with the job split, on purpose. Revisions of Refresh
+Pricing from before the split read `PRICING_BOT_CLIENT_ID` and
+`PRICING_BOT_PRIVATE_KEY` in the same job that runs `npm ci`, and re-running
+an old run uses that revision's workflow file. Never create those two names, and
+delete them if they exist, so an old revision finds nothing to mint a token
+with. As an optional stronger step, the key can be kept in an environment that
+only the default branch may use, provided the `deliver` job and the
+controller's `merge` job are given that environment. The workflows do not
+declare an environment today, so this also needs a change to both workflow
+files.
 
 A pull request opened before the App was set up keeps its original author, so
 the controller leaves it for review. Merge or close it once; later refreshes
@@ -233,7 +267,7 @@ open their pull request as the App.
 
 ### Without the App
 
-This is the fallback when `PRICING_BOT_CLIENT_ID` is not set. The pull
+This is the fallback when `PRICING_REFRESH_APP_CLIENT_ID` is not set. The pull
 request is opened with GITHUB_TOKEN, and GitHub can quarantine its PR-event CI
 run as `action_required`. An owner must inspect the PR Checks tab and use
 **Approve and run**, then wait for the required `ci` check and review before

@@ -23,7 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   verification fields in the three `metadata.json` files changed and
   pull-request CI passed. Everything else still waits for the owner. The job
   that installs dependencies and calls providers is now read-only; a separate
-  job that runs no project code opens the pull request.
+  job that runs no project code opens the pull request. The App is configured
+  with the new repository variable `PRICING_REFRESH_APP_CLIENT_ID` and secret
+  `PRICING_REFRESH_APP_PRIVATE_KEY`. Do not create the old
+  `PRICING_BOT_CLIENT_ID` and `PRICING_BOT_PRIVATE_KEY`, and delete them if
+  they exist: revisions from before the split read them in the job that installs
+  dependencies.
 
 ### Fixed
 
@@ -54,9 +59,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   generator mapping for that table. Such an entry used to be copied forward
   unchecked under each new verification date.
 - Fail the AWS refresh when the EC2 CSV has no Tenancy, TermType,
-  CapacityStatus or Product Family column, or the RDS CSV has no Database
-  Engine, Deployment Option or TermType column. A missing column used to widen
-  the price selection without any warning.
+  CapacityStatus, Product Family, Unit or Currency column, or the RDS CSV has no
+  Database Engine, Deployment Option, TermType, Unit or Currency column. A
+  missing column used to widen the price selection without any warning. A row
+  now counts only when its unit is `Hrs`, its currency is `USD` and its price
+  is a plain decimal number. The price used to be read by its leading digits, so
+  a field such as `0.0116 per GB` read as 0.0116.
 - The EC2 capacity-status filter had never applied, because the refresh looked
   for a `Capacity Status` column and AWS names it `CapacityStatus`. Both
   spellings are now read. The first refresh with the filter applied

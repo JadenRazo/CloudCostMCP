@@ -470,7 +470,31 @@ export function mergeDecision(facts, { repository, defaultBranch, now = Date.now
 
   // Protection checks this again at merge time. Asking first keeps a pull
   // request whose CI is still running from being reported as a failed merge.
-  const runs = (Array.isArray(ciRuns) ? ciRuns : [])
+  // The request already asks for pull-request runs of the CI workflow on this
+  // head. A record that cannot be placed (no commit, event, workflow path, run
+  // id or start time) could be the newest run with a different result, so it
+  // is not set aside: nothing is decided from a list that contains one. The
+  // start time has to be written the way GitHub writes it: Date.parse also
+  // reads "1" and "2026" as dates, and those would sort a newer run as older.
+  const listed = Array.isArray(ciRuns) ? ciRuns : [];
+  const unplaced = listed.some(
+    (run) =>
+      typeof run?.head_sha !== "string" ||
+      typeof run?.event !== "string" ||
+      typeof run?.path !== "string" ||
+      !Number.isSafeInteger(run?.id) ||
+      typeof run?.created_at !== "string" ||
+      !INSTANT.test(run.created_at) ||
+      !Number.isFinite(Date.parse(run.created_at)),
+  );
+  if (unplaced) {
+    return {
+      action: "none",
+      reasons: ["a CI run listed for this head is missing the fields that identify it"],
+      ...identity,
+    };
+  }
+  const runs = listed
     .filter(
       (run) =>
         run.head_sha === headSha &&
@@ -658,9 +682,12 @@ export function confirmAndApply({ decision, repository, defaultBranch, appSlug, 
   const again = evaluate({ repository, defaultBranch, api, now });
   const differs = DECIDED.filter((key) => again[key] !== decision[key]);
   if (differs.length > 0) {
+    // The second decision is kept whole: its reasons are what explains why
+    // nothing was done.
     return {
       applied: false,
       reason: `a second evaluation no longer agrees (${differs.join(", ")}): ${again.action}`,
+      secondDecision: again,
     };
   }
   return apply({ decision, repository, defaultBranch, appSlug, api, now });
@@ -733,6 +760,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     writeFileSync("refresh-merge.json", JSON.stringify({ ...receipt, ...result }, null, 2) + "\n");
     say(`${result.applied ? "Applied" : "Not applied"}: ${result.reason}`);
+    for (const reason of result.secondDecision?.reasons ?? []) say(`- ${reason}`);
     if (!result.applied) process.exitCode = 1;
   } else {
     console.error("usage: refresh-merge.mjs evaluate|apply");

@@ -224,7 +224,15 @@ describe("workflow recovery and preview contract", () => {
     expect(checkouts).toHaveLength(1);
     expect(checkouts[0].with?.["persist-credentials"]).toBe(false);
     const text = JSON.stringify(refresh);
-    for (const credential of ["PRICING_BOT", "github.token", "GITHUB_TOKEN", "app-token"]) {
+    // Neither the names the App credentials had before the job split nor the
+    // names they have now.
+    for (const credential of [
+      "PRICING_BOT",
+      "PRICING_REFRESH_APP",
+      "github.token",
+      "GITHUB_TOKEN",
+      "app-token",
+    ]) {
       expect(text).not.toContain(credential);
     }
     expect([...text.matchAll(/secrets\.(\w+)/g)].map((match) => match[1])).toEqual([
@@ -268,13 +276,16 @@ describe("workflow recovery and preview contract", () => {
       expect(step.run ?? "").not.toMatch(/\b(npm|npx|node|tsx)\b/);
       expect(step.uses ?? "").not.toContain("actions/setup-node");
     }
-    // The App key reaches this job and no other.
+    // The App credentials reach this job and no other, under their new names.
     for (const [name, job] of Object.entries(jobs)) {
-      expect(JSON.stringify(job).includes("PRICING_BOT_PRIVATE_KEY")).toBe(name === "deliver");
+      const text = JSON.stringify(job);
+      expect(text.includes("PRICING_REFRESH_APP_PRIVATE_KEY")).toBe(name === "deliver");
+      expect(text.includes("PRICING_REFRESH_APP_CLIENT_ID")).toBe(name === "deliver");
+      expect(text).not.toContain("PRICING_BOT");
     }
     expect(
       deliver.steps
-        .filter((s) => JSON.stringify(s).includes("PRICING_BOT_PRIVATE_KEY"))
+        .filter((s) => JSON.stringify(s).includes("PRICING_REFRESH_APP_"))
         .map((s) => s.name),
     ).toEqual(["Mint app token"]);
     const open = deliver.steps.find((s) => s.name === "Open pricing refresh PR");

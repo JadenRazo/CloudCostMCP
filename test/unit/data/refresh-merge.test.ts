@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -1428,14 +1429,6 @@ describe("refresh merge decision", () => {
         ciRun({ id: 49200000002, head_branch: "feature/x", created_at: "2026-12-14T12:50:00Z" }),
       ],
     ],
-    [
-      "a candidate run has an unparseable created_at",
-      [
-        ciRun({ id: 49200000002, created_at: "2026-12-14T12:50:00Z" }),
-        ciRun({ conclusion: "failure", created_at: "yesterday" }),
-      ],
-    ],
-    ["the only run has no created_at", [ciRun({ created_at: undefined })]],
   ])("does not merge when %s", (_label, ciRuns) => {
     expect(mergeDecision(facts({ ciRuns }), scope)).toEqual({
       action: "none",
@@ -1469,10 +1462,6 @@ describe("refresh merge decision", () => {
         ciRun(),
       ],
     ],
-    [
-      "is this pull request's, beside a dispatched run with no usable created_at",
-      [ciRun(), ciRun({ id: 49200000003, event: "workflow_dispatch", created_at: "never" })],
-    ],
   ])("merges when the newest pull-request CI run %s", (_label, ciRuns) => {
     expect(mergeDecision(facts({ ciRuns }), scope)).toEqual({
       action: "merge",
@@ -1488,6 +1477,136 @@ describe("refresh merge decision", () => {
       ciRun({ id: 49200000003, event: "workflow_dispatch", conclusion: "failure" }),
     ];
     expect(mergeDecision(facts({ ciRuns }), scope).action).toBe("merge");
+  });
+
+  // GitHub is asked only for pull-request runs of the CI workflow on this head,
+  // so every run it lists should carry those fields and a start time. A run
+  // without them could be the newest one, with another result, so nothing is
+  // decided from a list that holds one.
+  describe("CI runs that cannot be placed", () => {
+    const INCOMPLETE = "a CI run listed for this head is missing the fields that identify it";
+    const refused = { action: "none", reasons: [INCOMPLETE], ...identity };
+    const newerFailure = (change: Json) =>
+      ciRun({
+        id: 49200000002,
+        conclusion: "failure",
+        created_at: "2026-12-14T12:50:00Z",
+        ...change,
+      });
+
+    it("does not merge an older success when a newer failed run has no path", () => {
+      // Set aside as another workflow's run, the failure used to leave the
+      // older success as the newest run, and the pull request merged.
+      const ciRuns = [ciRun(), newerFailure({ path: undefined })];
+      expect(mergeDecision(facts({ ciRuns }), scope)).toEqual(refused);
+    });
+
+    it.each<[string, Json]>([
+      ["no head_sha", { head_sha: undefined }],
+      ["a null head_sha", { head_sha: null }],
+      ["a head_sha that is a number", { head_sha: 1 }],
+      ["no event", { event: undefined }],
+      ["a null event", { event: null }],
+      ["an event that is a list", { event: ["pull_request"] }],
+      ["no path", { path: undefined }],
+      ["a null path", { path: null }],
+      ["a path that is an object", { path: { name: "ci.yml" } }],
+      ["no created_at", { created_at: undefined }],
+      ["a null created_at", { created_at: null }],
+      ["an empty created_at", { created_at: "" }],
+      ["an unparseable created_at", { created_at: "yesterday" }],
+      // Date.parse reads these as 2001 and as 2026-01-01, which would sort the
+      // newer failure behind the older success.
+      ["a created_at of 1", { created_at: "1" }],
+      ["a created_at that is only a year", { created_at: "2026" }],
+      ["a created_at with no time zone", { created_at: "2026-12-14T12:50:00" }],
+      ["a created_at that is a number", { created_at: 1797166200000 }],
+      // The run id breaks a tie between two runs started in the same second.
+      ["no id", { id: undefined }],
+      ["an id that is a string", { id: "49200000002" }],
+      ["an id that is not a whole number", { id: 1.5 }],
+    ])("does not merge an older success when a newer failed run has %s", (_label, change) => {
+      const ciRuns = [ciRun(), newerFailure(change)];
+      expect(mergeDecision(facts({ ciRuns }), scope)).toEqual(refused);
+    });
+
+    it.each<[string, unknown[]]>([
+      [
+        "is older than the success",
+        [ciRun(), ciRun({ id: 49200000000, created_at: "2026-12-14T12:40:00Z", event: undefined })],
+      ],
+      ["is listed before the success", [newerFailure({ head_sha: undefined }), ciRun()]],
+      ["is the only run", [ciRun({ created_at: undefined })]],
+      [
+        "passed, beside a complete run that failed",
+        [
+          ciRun({ conclusion: "failure" }),
+          newerFailure({ conclusion: "success", path: undefined }),
+        ],
+      ],
+      [
+        "is a dispatched run with no usable created_at, beside this pull request's success",
+        [ciRun(), ciRun({ id: 49200000003, event: "workflow_dispatch", created_at: "never" })],
+      ],
+      [
+        "is an older candidate with an unparseable created_at",
+        [
+          ciRun({ id: 49200000002, created_at: "2026-12-14T12:50:00Z" }),
+          ciRun({ conclusion: "failure", created_at: "yesterday" }),
+        ],
+      ],
+      ["is null", [ciRun(), null]],
+      ["is a string", [ciRun(), "49200000002"]],
+    ])("does not merge when the run that cannot be placed %s", (_label, ciRuns) => {
+      expect(mergeDecision(facts({ ciRuns }), scope)).toEqual(refused);
+    });
+
+    it.each<[string, unknown]>([
+      ["missing", undefined],
+      ["null", null],
+      ["an object keyed like a list", { 0: ciRun() }],
+      ["a string", "[]"],
+      ["a single successful run instead of a list", ciRun()],
+    ])("still refuses a CI list that is %s", (_label, ciRuns) => {
+      expect(mergeDecision(facts({ ciRuns }), scope)).toEqual({
+        action: "none",
+        reasons: ["pull-request CI has not succeeded on this head"],
+        ...identity,
+      });
+    });
+
+    it("still merges when every listed run carries the identifying fields", () => {
+      const ciRuns = [
+        ciRun({ id: 49200000000, conclusion: "failure", created_at: "2026-12-14T12:41:58Z" }),
+        ciRun(),
+        ciRun({
+          id: 49200000003,
+          event: "workflow_dispatch",
+          conclusion: "failure",
+          created_at: "2026-12-14T12:55:00Z",
+        }),
+        // Fields other than those are not needed to set a run aside.
+        ciRun({
+          id: 49200000004,
+          name: undefined,
+          path: ".github/workflows/health.yml",
+          conclusion: "failure",
+          created_at: "2026-12-14T12:56:00Z",
+        }),
+      ];
+      expect(mergeDecision(facts({ ciRuns }), scope)).toEqual({
+        action: "merge",
+        reasons: [],
+        ...identity,
+      });
+    });
+
+    it("refuses through the API when GitHub lists a run without a path", () => {
+      const api = githubApi({
+        [CI_PATH]: { total_count: 2, workflow_runs: [ciRun(), newerFailure({ path: undefined })] },
+      });
+      expect(evaluate({ ...scope, api })).toEqual(refused);
+    });
   });
 });
 
@@ -3151,10 +3270,13 @@ describe("refresh merge confirmation before acting", () => {
     ],
   ])("does not act when %s", (_label, change, fields, action) => {
     const decision = decide();
+    const second = decide(change);
+    expect(second.action).toBe(action);
     const api = githubApi({ ...writes, ...change });
     expect(confirm(decision, api)).toEqual({
       applied: false,
       reason: `a second evaluation no longer agrees (${fields}): ${action}`,
+      secondDecision: second,
     });
     expect(writesMade(api)).toEqual([]);
   });
@@ -3165,6 +3287,34 @@ describe("refresh merge confirmation before acting", () => {
     expect(confirm(decision, api)).toEqual({
       applied: false,
       reason: "a second evaluation no longer agrees (action, baseSha): merge",
+      secondDecision: { action: "merge", reasons: [], ...identity },
+    });
+    expect(writesMade(api)).toEqual([]);
+  });
+
+  // The reasons of the second decision are what explain why nothing was done.
+  it.each<[string, Json[], string]>([
+    [
+      "CI was re-run and failed",
+      [
+        ciRun(),
+        ciRun({ id: 49200000002, conclusion: "failure", created_at: "2026-12-14T12:55:00Z" }),
+      ],
+      "pull-request CI has not succeeded on this head",
+    ],
+    [
+      "GitHub now lists a CI run without a path",
+      [ciRun(), ciRun({ id: 49200000002, path: undefined, created_at: "2026-12-14T12:55:00Z" })],
+      "a CI run listed for this head is missing the fields that identify it",
+    ],
+  ])("returns the whole second decision when %s before apply", (_label, runs, why) => {
+    const decision = decide();
+    expect(decision.action).toBe("merge");
+    const api = githubApi({ ...writes, [CI_PATH]: { workflow_runs: runs } });
+    expect(confirm(decision, api)).toEqual({
+      applied: false,
+      reason: "a second evaluation no longer agrees (action): none",
+      secondDecision: { action: "none", reasons: [why], ...identity },
     });
     expect(writesMade(api)).toEqual([]);
   });
@@ -3450,10 +3600,50 @@ describe("refresh merge command", () => {
       apiResponses({ ...writes, [CI_PATH]: failedLater }),
     );
     const reason = "a second evaluation no longer agrees (action): none";
+    const why = "pull-request CI has not succeeded on this head";
     expect(run.result.status).toBe(1);
-    expect(run.receipt).toEqual({ decision, applied: false, reason });
+    expect(run.result.stderr).toBe("");
+    // The receipt keeps the first decision as it was, and the second one whole.
+    expect(run.receipt).toEqual({
+      decision,
+      applied: false,
+      reason,
+      secondDecision: { action: "none", reasons: [why], ...identity },
+    });
+    expect(run.result.stdout).toBe(`Not applied: ${reason}\n- ${why}\n`);
+    expect(run.summary).toBe(run.result.stdout);
     for (const call of run.calls)
       expect(call).toMatchObject({ method: "GET", token: "read-token" });
+  });
+
+  it("prints the second decision's reasons as printable ASCII with no workflow command", () => {
+    const decision = recorded();
+    const name = "x\n::error title=forged::injected ##[error]forged";
+    const run = command(
+      "apply",
+      { decision, applied: false },
+      { APP_SLUG, DEFAULT_BRANCH: "main", GH_TOKEN: "read-token", APP_TOKEN: "app-token" },
+      apiResponses({
+        ...writes,
+        [COMPARE_PATH]: comparison({ files: [...metadataFiles(), modified(name)] }),
+      }),
+    );
+    const reason = "a second evaluation no longer agrees (action): none";
+    expect(run.result.status).toBe(1);
+    expect(run.result.stdout).toBe(
+      [
+        `Not applied: ${reason}`,
+        "- x?::error title=forged::injected # #[error]forged is not verification metadata",
+        `- ${DISAGREE}`,
+        "",
+      ].join("\n"),
+    );
+    expect(run.summary).toBe(run.result.stdout);
+    expect(run.receipt.secondDecision.reasons).toEqual([
+      `${name} is not verification metadata`,
+      DISAGREE,
+    ]);
+    expect(run.calls.filter((call) => call.method !== "GET")).toEqual([]);
   });
 
   it("fails the evaluation when a metadata file cannot be read", () => {
@@ -3566,14 +3756,16 @@ describe("merge controller workflow contract", () => {
     );
     // An empty or unexpected decision must not mint a token.
     expect(condition).not.toContain("!= 'none'");
-    expect(condition).toContain("vars.PRICING_BOT_CLIENT_ID != ''");
+    expect(condition).toContain("vars.PRICING_REFRESH_APP_CLIENT_ID != ''");
     expect(condition).toContain("(github.event_name == 'workflow_run' || inputs.apply)");
     expect(token.with).toMatchObject({
       "permission-contents": "write",
       "permission-pull-requests": "write",
     });
     expect(
-      steps.filter((s) => JSON.stringify(s).includes("PRICING_BOT_PRIVATE_KEY")).map((s) => s.id),
+      steps
+        .filter((s) => JSON.stringify(s).includes("PRICING_REFRESH_APP_PRIVATE_KEY"))
+        .map((s) => s.id),
     ).toEqual(["app-token"]);
   });
 
@@ -3616,6 +3808,71 @@ describe("merge controller workflow contract", () => {
 // Expression equality in a workflow condition ignores case, so a job condition
 // alone accepts refs/heads/Main. Each job that can write starts with a step
 // that compares the exact ref in shell.
+// Revisions of Refresh Pricing from before the job split read the App
+// credentials as PRICING_BOT_CLIENT_ID and PRICING_BOT_PRIVATE_KEY, in the job
+// that runs npm ci, and a re-run of an old run uses its old workflow file. Those
+// names must never be created, so no workflow may read them. The new names are
+// read only where the App token is minted.
+describe("pricing App credential names", () => {
+  const DIR = ".github/workflows";
+  const files = readdirSync(DIR)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .sort();
+  const values = (name: string) => parse(readFileSync(join(DIR, name), "utf8")) as Json;
+
+  it("reads every workflow file, and its parsed values leave comments out", () => {
+    expect(files).toEqual(
+      expect.arrayContaining(["refresh-pricing.yml", "refresh-pricing-merge.yml"]),
+    );
+    const sample = parse(
+      ["# PRICING_BOT_CLIENT_ID", "run: |", "  echo PRICING_BOT_PRIVATE_KEY # not a comment"].join(
+        "\n",
+      ),
+    );
+    expect(JSON.stringify(sample)).not.toContain("PRICING_BOT_CLIENT_ID");
+    expect(JSON.stringify(sample)).toContain("PRICING_BOT_PRIVATE_KEY");
+  });
+
+  it.each(files)("%s names the old credentials only in comments", (name) => {
+    const text = JSON.stringify(values(name));
+    for (const old of ["PRICING_BOT_CLIENT_ID", "PRICING_BOT_PRIVATE_KEY", "PRICING_BOT_"]) {
+      expect(text).not.toContain(old);
+    }
+  });
+
+  it("reads the new names only in deliver and in the merge controller", () => {
+    const found: string[] = [];
+    for (const name of files) {
+      const { jobs, ...rest } = values(name);
+      if (JSON.stringify(rest).includes("PRICING_REFRESH_APP_")) found.push(`${name} outside jobs`);
+      for (const [id, job] of Object.entries((jobs ?? {}) as Json)) {
+        if (JSON.stringify(job).includes("PRICING_REFRESH_APP_")) found.push(`${name} ${id}`);
+      }
+    }
+    expect(found.sort()).toEqual([
+      "refresh-pricing-merge.yml merge",
+      "refresh-pricing.yml deliver",
+    ]);
+  });
+
+  it.each([
+    ["refresh-pricing.yml", "deliver"],
+    ["refresh-pricing-merge.yml", "merge"],
+  ])("%s reads both new names in job %s, in the token step alone", (name, id) => {
+    const job = (values(name).jobs as Record<string, { steps: Step[] }>)[id];
+    const step = job.steps.find((s) => s.id === "app-token");
+    expect(step?.uses).toMatch(/^actions\/create-github-app-token@/);
+    expect(step?.with).toMatchObject({
+      "client-id": "${{ vars.PRICING_REFRESH_APP_CLIENT_ID }}",
+      "private-key": "${{ secrets.PRICING_REFRESH_APP_PRIVATE_KEY }}",
+    });
+    expect(flat(step?.if)).toContain("vars.PRICING_REFRESH_APP_CLIENT_ID != ''");
+    expect(
+      job.steps.filter((s) => JSON.stringify(s).includes("PRICING_REFRESH_APP_")).map((s) => s.id),
+    ).toEqual(["app-token"]);
+  });
+});
+
 describe("exact default branch step", () => {
   const JOBS: [string, string, string][] = [
     [".github/workflows/refresh-pricing-merge.yml", "merge", "actions/checkout@"],

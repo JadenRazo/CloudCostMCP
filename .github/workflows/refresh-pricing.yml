@@ -251,13 +251,17 @@ jobs:
       # If the client id is not configured the step is skipped and the workflow
       # falls back to GITHUB_TOKEN: the refresh still runs and still reports,
       # the PR just needs a manual "Approve and run".
+      #
+      # These names are not the ones this workflow read before the job split
+      # (PRICING_BOT_*). Re-running an old run uses its old workflow file, where
+      # the token was minted beside npm ci; with new names it finds nothing.
       - name: Mint app token
         id: app-token
-        if: vars.PRICING_BOT_CLIENT_ID != ''
+        if: vars.PRICING_REFRESH_APP_CLIENT_ID != ''
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          client-id: ${{ vars.PRICING_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.PRICING_BOT_PRIVATE_KEY }}
+          client-id: ${{ vars.PRICING_REFRESH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PRICING_REFRESH_APP_PRIVATE_KEY }}
           # Least privilege: enough to push the branch and open the PR, nothing
           # else. The App is installed on this repository only.
           permission-contents: write
