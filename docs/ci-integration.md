@@ -1,3 +1,5 @@
+> Historical 1.x documentation. Pricing, caching, automation and release instructions below are obsolete. See [migration](PRICING_MIGRATION.md) and [pricing policy](PRICING_POLICY.md) before use.
+
 # CI integration
 
 CloudCostMCP ships a reusable GitHub Actions composite action for posting cost estimates as PR comments.

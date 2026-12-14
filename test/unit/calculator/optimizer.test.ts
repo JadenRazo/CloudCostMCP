@@ -61,44 +61,6 @@ describe("generateOptimizations", () => {
     expect(rightSize).toBeUndefined();
   });
 
-  it("recommends reserved instances for compute resources", () => {
-    const resource = makeResource({
-      id: "vm-1",
-      type: "aws_instance",
-      attributes: { instance_type: "t3.large" },
-    });
-
-    const estimate = makeEstimate({
-      resource_id: "vm-1",
-      monthly_cost: 100,
-    });
-
-    const result = generateOptimizations([estimate], [resource]);
-
-    const reserved = result.find((r) => r.type === "reserved");
-    expect(reserved).toBeDefined();
-    expect(reserved!.percentage_savings).toBeGreaterThanOrEqual(20);
-  });
-
-  it("recommends reserved instances for database resources", () => {
-    const resource = makeResource({
-      id: "db-1",
-      type: "aws_db_instance",
-      attributes: { instance_class: "db.t3.medium" },
-    });
-
-    const estimate = makeEstimate({
-      resource_id: "db-1",
-      resource_type: "aws_db_instance",
-      monthly_cost: 50,
-    });
-
-    const result = generateOptimizations([estimate], [resource]);
-
-    const reserved = result.find((r) => r.type === "reserved");
-    expect(reserved).toBeDefined();
-  });
-
   it("recommends switching provider when savings exceed 20%", () => {
     const resource = makeResource({ id: "vm-1" });
 

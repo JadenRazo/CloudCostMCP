@@ -1,3 +1,4 @@
+import { component } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -29,18 +30,9 @@ export async function calculateNatGatewayCost(
   const natPrice = await pricingEngine.getProvider(targetProvider).getNatGatewayPrice(targetRegion);
 
   let totalMonthly = 0;
-  let natPricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const natPricingSource = "local" as const;
 
   if (natPrice) {
-    const rawSource = natPrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      natPricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      natPricingSource = "fallback";
-    } else {
-      natPricingSource = "live";
-    }
-
     const hourlyCharge = natPrice.price_per_unit * monthlyHours;
     breakdown.push({
       description: `NAT Gateway hourly charge (${monthlyHours}h/month)`,
@@ -52,8 +44,8 @@ export async function calculateNatGatewayCost(
     totalMonthly += hourlyCharge;
 
     // Data processing component.
-    const perGbPrice = parseFloat(natPrice.attributes?.per_gb_price ?? "0");
-    if (perGbPrice > 0) {
+    const perGbPrice = component("NAT_DATA_GB");
+    if (perGbPrice >= 0) {
       const dataGb =
         (resource.attributes.data_processed_gb as number | undefined) ?? DEFAULT_NAT_DATA_GB;
 
@@ -115,18 +107,9 @@ export async function calculateLoadBalancerCost(
     .getLoadBalancerPrice(lbType, targetRegion);
 
   let totalMonthly = 0;
-  let lbPricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const lbPricingSource = "local" as const;
 
   if (lbPrice) {
-    const rawSource = lbPrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      lbPricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      lbPricingSource = "fallback";
-    } else {
-      lbPricingSource = "live";
-    }
-
     totalMonthly = lbPrice.price_per_unit * monthlyHours;
     breakdown.push({
       description: `Load Balancer hourly charge (${monthlyHours}h/month)`,

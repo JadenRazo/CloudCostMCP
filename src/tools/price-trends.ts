@@ -49,5 +49,6 @@ export function priceTrends(
     price_history: history,
     price_change: priceChange,
     data_points: history.length,
+    warning: "History disabled. Legacy caches are ignored.",
   };
 }

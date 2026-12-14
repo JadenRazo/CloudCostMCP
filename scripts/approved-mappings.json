@@ -1,0 +1,12 @@
+{
+  "data/gcp/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "data/gcp/machines.json": "1c93101b338e6bb577324181337b90d8da8034df67938e689f65e282b92c2a14",
+  "data/gcp/mapping.csv": "e07da5543ebde8e89dc6485494117425c68a02b12ab0c0409e8152ea7d6b3c51",
+  "data/instance-map.json": "7c7dd03108223e12d9fef67ac367e6ee9019049e2c17aa88c9dc853dd8b0faf1",
+  "data/instance-types/aws-instances.json": "39cc3f14b4b5e22ae89aa6a4b95cc84c3c7d4b3c1a4f9c44167c338359264a50",
+  "data/instance-types/azure-vm-sizes.json": "d21da62c46469669013e5114ff2c15c69786767fc7eee2fe6c366e8a779cb3df",
+  "data/instance-types/gcp-machine-types.json": "f2c883dba1e55a4d747592e19c98cc4505d57d1f13398df53e137966c5066d2c",
+  "data/region-mappings.json": "fcb69bfbddff91fd58d412ac809dc74aec7635f2cc0e26c8aced4b6e8577dc4e",
+  "data/resource-equivalents.json": "76d6843c2572cadaebbb20fb1982877300321979903fd9e8c5a29ed30f3010ba",
+  "data/storage-map.json": "02644ea2baf93d4f553a4709cb2d9131a3a1b2260d55f254b501db9935f9b53c"
+}

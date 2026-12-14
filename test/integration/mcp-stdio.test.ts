@@ -6,12 +6,15 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { describe, expect, it } from "vitest";
 
 describe("patched SDK stdio transport", () => {
-  it("initializes, lists tools, validates requests and returns bundled GCP pricing", async () => {
+  it("initializes, lists tools, validates requests and returns synthetic local GCP pricing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cloudcost-mcp-regression-"));
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [resolve("dist/index.js")],
-      env: { CLOUDCOST_CACHE_PATH: join(dir, "cache.db") },
+      env: {
+        CLOUDCOST_RATES_FILE: process.env.CLOUDCOST_RATES_FILE!,
+        CLOUDCOST_CACHE_PATH: join(dir, "cache.db"),
+      },
       stderr: "pipe",
     });
     const client = new Client({ name: "dependency-regression", version: "1.0.0" });

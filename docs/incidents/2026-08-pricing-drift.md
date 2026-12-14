@@ -23,12 +23,12 @@ recorded these AWS results in `us-east-1`:
 
 | Instance    | Expected USD/hr | Live result | Error |
 | ----------- | --------------: | ----------: | ----: |
-| `t3.micro`  |          0.0104 |      0.0780 | 7.50x |
-| `m6i.large` |          0.0960 |      0.5760 | 6.00x |
-| `t3.medium` |          0.0416 |      0.1092 | 2.63x |
+| `t3.micro`  |          [removed] |      [removed] | 7.50x |
+| `m6i.large` |          [removed] |      [removed] | 6.00x |
+| `t3.medium` |          [removed] |      [removed] | 2.63x |
 
 The live Azure query returned both `Standard_D2s_v5` rows in East US: Linux at
-$0.096/hr and Windows at $0.188/hr. The client selected Windows for a Linux
+[historical figure removed]/hr and Windows at [historical figure removed]/hr. The client selected Windows for a Linux
 request.
 
 ## Root cause
@@ -78,7 +78,7 @@ On 2026-08-30:
   skipped as designed);
 - type checking, ESLint, and formatting: passing;
 - live cross-provider golden-range suite: 41/41 passing;
-- observed `p4d.24xlarge`: $21.957642/hr in `us-east-1` and $21.957640/hr in
+- observed `p4d.24xlarge`: [historical figure removed]/hr in `us-east-1` and [historical figure removed]/hr in
   `us-west-2`.
 
 The live suite notes that EBS `gp3` currently falls back to curated data when

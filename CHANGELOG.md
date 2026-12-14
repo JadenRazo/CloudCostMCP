@@ -1,3 +1,7 @@
+# Unreleased major migration
+
+Provider snapshots, history and fixed prices removed. Unknown totals become null, CLI partial results exit 2, and incomplete budget checks block. See docs/PRICING_MIGRATION.md.
+
 # Changelog
 
 All notable changes to this project will be documented in this file.
@@ -137,14 +141,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Azure Linux VM selection could fall through to a Windows price.** Azure's
   current `skuName` uses `Standard_D2s_v5`, while the selector expected a
   space-separated shape. When exact matching failed, sorted fallback order
-  selected the $0.188/hr Windows row instead of the $0.096/hr Linux row. SKU
+  selected the [historic rate removed]/hr Windows row instead of the [historic rate removed]/hr Linux row. SKU
   comparison is now punctuation-insensitive, prefers canonical `armSkuName`,
   and preserves the requested OS.
 
 - **Pricing drift coverage existed but never ran in Health.** The daily workflow
   now runs the full golden-range suite, catalog misses fail instead of reporting
   a green skip, and the reviewed `p4d.24xlarge` range reflects the live
-  $21.9576/hr rate observed on 2026-08-30.
+  [historic rate removed]/hr rate observed on 2026-08-30.
 
 - **GCP pricing had not refreshed since 2026-04-15.** `scripts/refresh-pricing.ts`
   read `gstatic.com/cloud-site-ux/pricing/data/gcp-compute.json`, an undocumented
@@ -166,7 +170,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **Cloud Storage regional prices were multiplier-derived, not real.**
   `asia-southeast1` was recorded as pricier than `us-central1`; both are in the
-  same $0.020 Standard tier. Two tests asserted the incorrect ordering and now
+  same [historic rate removed] Standard tier. Two tests asserted the incorrect ordering and now
   assert against a region that genuinely differs.
 
 - **The live GCP path could not work, and would have been harmful if it had.**
@@ -174,8 +178,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   unregistered callers with `403 PERMISSION_DENIED`, so every uncached GCP lookup
   paid a guaranteed-failing round trip before serving bundled data. Worse, its
   compute path returned the per-vCPU "Instance Core" SKU as the whole-instance
-  price: an `e2-standard-2` would have priced at roughly $0.021/hr against a true
-  $0.067/hr, and live was preferred over bundled. The 403 was the only thing
+  price: an `e2-standard-2` would have priced at roughly [historic rate removed]/hr against a true
+  [historic rate removed]/hr, and live was preferred over bundled. The 403 was the only thing
   preventing a silent ~3x under-estimate on every machine type. The client is
   removed and `GcpProvider` is bundled-only.
 

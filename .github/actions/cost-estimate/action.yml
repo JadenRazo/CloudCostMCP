@@ -17,6 +17,10 @@ inputs:
     description: "Currency for cost output (USD, EUR, GBP, JPY, CAD, AUD, INR, BRL)"
     required: false
     default: "USD"
+  post_comment:
+    description: "Post only when local rate outputs are cleared for public disclosure"
+    required: false
+    default: "false"
   github_token:
     description: "GitHub token used to post the cost estimate as a PR comment"
     required: true
@@ -38,7 +42,7 @@ runs:
       # shipped 1.2.1, so the action was estimating costs with a build four
       # months and two releases behind - including one that could not start at
       # all (the duplicate-shebang bug fixed in 1.2.1).
-      run: npm install -g @jadenrazo/cloudcost-mcp@1.2.3
+      run: npm install -g @jadenrazo/cloudcost-mcp@2.0.0
 
     # All ${{ inputs.* }} and other attacker-influenceable values are passed
     # to bash via env: vars and referenced as "$VAR" — never interpolated
@@ -108,6 +112,7 @@ runs:
       if: steps.detect-dir.outputs.has_tf == 'true'
       shell: bash
       env:
+        CLOUDCOST_OFFLINE: "true"
         TF_DIR: ${{ steps.detect-dir.outputs.terraform_dir }}
         FORMAT: ${{ inputs.format }}
         PROVIDERS: ${{ inputs.providers }}
@@ -124,14 +129,14 @@ runs:
           --providers "$PROVIDERS" \
           --currency "$CURRENCY" > "$REPORT_FILE" 2>&1; then
           echo "Error: 'cloudcost compare' failed. Output:" >&2
-          cat "$REPORT_FILE" >&2
+          echo "Check rate coverage and inputs." >&2
           exit 1
         fi
 
         echo "report_file=$REPORT_FILE" >> "$GITHUB_OUTPUT"
 
     - name: Post PR comment
-      if: steps.detect-dir.outputs.has_tf == 'true' && github.event_name == 'pull_request'
+      if: steps.detect-dir.outputs.has_tf == 'true' && github.event_name == 'pull_request' && inputs.post_comment == 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github_token }}

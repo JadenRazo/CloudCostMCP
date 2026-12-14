@@ -78,16 +78,27 @@ export function generateJsonReport(
       generated_at: new Date().toISOString(),
       pricing_sources_used: Array.from(sourcesSet).sort(),
       assumptions: {
-        pricing_model: "on-demand",
+        pricing_model: process.env.CLOUDCOST_PRICING_MODEL ?? "on-demand",
         operating_system: "Linux (unless specified)",
         monthly_hours: monthlyHours,
-        currency: "USD",
-        data_transfer_costs: "not included",
+        currency: comparison.comparisons[0]?.currency ?? "USD",
+        data_transfer_costs: "See coverage and synthetic egress items",
         tax: "not included",
       },
       warnings: allWarnings,
     },
     ...comparison,
+    comparisons: comparison.comparisons.map((b) =>
+      b.coverage?.complete === false
+        ? {
+            ...b,
+            total_monthly: null,
+            total_yearly: null,
+            known_monthly: b.total_monthly,
+            known_yearly: b.total_yearly,
+          }
+        : b,
+    ),
     resource_summary: {
       total: resources.length,
       by_type: resources.reduce<Record<string, number>>((acc, r) => {

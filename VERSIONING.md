@@ -2,6 +2,10 @@
 
 Starting with v1.0.0, CloudCostMCP follows [Semantic Versioning](https://semver.org/). This document defines the **stable public surface** covered by that guarantee, the change-classification rules that determine major/minor/patch bumps, the support policy, and notes for anyone migrating from v0.x.
 
+## 2.0 pricing changes
+
+See [the migration guide](docs/PRICING_MIGRATION.md) for null totals, CLI status 2, offline configuration, missing-price errors, local-only direct rates and disabled history. The 1.x table below retains its tool names and input schemas.
+
 ## Stable surface (SemVer-locked)
 
 Changes to anything in this section are breaking and require a major version bump.
@@ -17,11 +21,11 @@ The following 12 tools and their input schemas are locked. Their names, required
 | `compare_providers`  | Full multi-cloud cost comparison with savings analysis                    |
 | `get_equivalents`    | Map Terraform resource types and instance sizes across providers          |
 | `get_pricing`        | Direct pricing lookup for a service/resource/region                       |
-| `optimize_cost`      | Right-sizing and reserved-pricing recommendations                         |
+| `optimize_cost`      | Right-sizing and cross-provider recommendations                         |
 | `what_if`            | Scenario cost modeling without modifying source files                     |
 | `analyze_plan`       | Cost-of-change analysis from a Terraform plan JSON                        |
 | `compare_actual`     | `.tfstate` vs planned cost drift detection                                |
-| `price_trends`       | Historical pricing trend query                                            |
+| `price_trends`       | Explicitly unavailable historical pricing query                                            |
 | `detect_anomalies`   | Budget and concentration-risk anomaly detection                           |
 | `check_cost_budget`  | Agent-side cost guardrail with allow/warn/block verdict                   |
 

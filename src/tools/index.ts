@@ -5,7 +5,7 @@ import type { ZodRawShape, ZodObject, infer as ZodInfer } from "zod";
 import type { CloudCostConfig } from "../types/config.js";
 import { PricingCache } from "../pricing/cache.js";
 import { PricingEngine } from "../pricing/pricing-engine.js";
-import { logger } from "../logger.js";
+import { logger, redact } from "../logger.js";
 
 import { analyzeTerraformSchema, analyzeTerraform } from "./analyze-terraform.js";
 import { estimateCostSchema, estimateCost } from "./estimate-cost.js";
@@ -26,7 +26,7 @@ import { checkCostBudgetSchema, checkCostBudget } from "./check-cost-budget.js";
 
 function jsonResult(value: unknown, isError: boolean): CallToolResult {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(value) }],
+    content: [{ type: "text" as const, text: redact(JSON.stringify(value)) }],
     ...(isError ? { isError: true } : {}),
   };
 }
@@ -73,11 +73,7 @@ function registerJsonTool<Shape extends ZodRawShape>(
 /**
  * Register all CloudCost MCP tools on the provided McpServer instance.
  *
- * A single PricingCache and PricingEngine are shared across all tools so
- * that the SQLite cache is opened exactly once per server lifetime.
- *
- * Returns a close hook that releases the shared PricingCache (SQLite
- * handle); call it on server shutdown.
+ * One rate book and request coordinator per server.
  */
 export function registerTools(server: McpServer, config: CloudCostConfig): () => void {
   const cache = new PricingCache(config.cache.db_path);
@@ -118,7 +114,7 @@ export function registerTools(server: McpServer, config: CloudCostConfig): () =>
   registerJsonTool(
     server,
     "get_pricing",
-    "Direct pricing lookup for a specific cloud provider, service, resource type, and region. Returns the normalised unit price with metadata.",
+    "Local user-supplied pricing lookup for a specific cloud provider, service, resource type, and region. Returns the normalised unit price with metadata.",
     getPricingSchema,
     (params) => getPricing(params, pricingEngine),
   );
@@ -126,7 +122,7 @@ export function registerTools(server: McpServer, config: CloudCostConfig): () =>
   registerJsonTool(
     server,
     "optimize_cost",
-    "Analyse Terraform resources and return cost optimisation recommendations including right-sizing suggestions, reserved pricing comparisons, and cross-provider savings opportunities.",
+    "Analyse Terraform resources and return cost optimisation recommendations including right-sizing suggestions, and cross-provider savings opportunities.",
     optimizeCostSchema,
     (params) => optimizeCost(params, pricingEngine, config),
   );
@@ -158,7 +154,7 @@ export function registerTools(server: McpServer, config: CloudCostConfig): () =>
   registerJsonTool(
     server,
     "price_trends",
-    "Query historical pricing trends for a specific cloud resource. Returns recorded price history, the most recent price change, and summary metadata.",
+    "Price history unavailable. Legacy caches are ignored.",
     priceTrendsSchema,
     (params) => priceTrends(params, cache),
   );

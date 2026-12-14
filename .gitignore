@@ -10,3 +10,8 @@ coverage/
 *.lcov
 linkedin-post*
 AGENT_EXECUTION_PLAN*
+
+*.tgz
+*.rates.json
+*.db-wal
+*.db-shm

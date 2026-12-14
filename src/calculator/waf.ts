@@ -1,3 +1,4 @@
+import { component } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -11,30 +12,12 @@ const DEFAULT_WAF_RULES = 10;
 const DEFAULT_REQUESTS_PER_MONTH = 10_000_000;
 
 // ---------------------------------------------------------------------------
-// AWS WAFv2 pricing (2024)
-// ---------------------------------------------------------------------------
-
-// $5.00/month per web ACL
-const AWS_WAF_WEB_ACL_MONTHLY = 5.0;
-
-// $1.00/month per rule
-const AWS_WAF_RULE_MONTHLY = 1.0;
-
-// $0.60 per million requests
-const AWS_WAF_PER_MILLION_REQUESTS = 0.6;
 
 // ---------------------------------------------------------------------------
-// Azure Web Application Firewall pricing (2024)
+
 // ---------------------------------------------------------------------------
 
-// WAF v2 fixed gateway cost: $0.443/hr = ~$323.39/month (730h)
-const AZURE_WAF_GATEWAY_MONTHLY = 323.39;
-
-// Per rule set (custom rules): ~$1/month per rule
-const AZURE_WAF_RULE_MONTHLY = 1.0;
-
-// $0.65 per million requests (capacity units)
-const AZURE_WAF_PER_MILLION_REQUESTS = 0.65;
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Calculator
@@ -43,8 +26,6 @@ const AZURE_WAF_PER_MILLION_REQUESTS = 0.65;
 /**
  * Calculates the monthly cost for a WAF resource.
  *
- * AWS WAFv2: $5/month per web ACL + $1/month per rule + $0.60/million requests
- * Azure WAF: ~$323/month gateway + $1/month per rule + $0.65/million requests
  */
 export function calculateWafCost(
   resource: ParsedResource,
@@ -78,29 +59,31 @@ export function calculateWafCost(
       description: "WAFv2 web ACL",
       unit: "ACL/Mo",
       quantity: 1,
-      unit_price: AWS_WAF_WEB_ACL_MONTHLY,
-      monthly_cost: AWS_WAF_WEB_ACL_MONTHLY,
+      unit_price: component("AWS_WAF_WEB_ACL_MONTHLY"),
+      monthly_cost: component("AWS_WAF_WEB_ACL_MONTHLY"),
     });
-    totalMonthly += AWS_WAF_WEB_ACL_MONTHLY;
+    totalMonthly += component("AWS_WAF_WEB_ACL_MONTHLY");
 
     // Rule fees
-    const ruleCost = ruleCount * AWS_WAF_RULE_MONTHLY;
+    const ruleCost = ruleCount * component("AWS_WAF_RULE_MONTHLY");
     breakdown.push({
       description: `WAFv2 rules (${ruleCount} rules)`,
       unit: "rule/Mo",
       quantity: ruleCount,
-      unit_price: AWS_WAF_RULE_MONTHLY,
+      unit_price: component("AWS_WAF_RULE_MONTHLY"),
       monthly_cost: ruleCost,
     });
     totalMonthly += ruleCost;
 
     // Request fees
-    const requestCost = (requestsPerMonth / 1_000_000) * AWS_WAF_PER_MILLION_REQUESTS;
+    const requestCost = (requestsPerMonth / 1_000_000) * component("AWS_WAF_PER_MILLION_REQUESTS");
     breakdown.push({
-      description: `WAFv2 request inspection (${(requestsPerMonth / 1_000_000).toFixed(1)}M requests/month)`,
+      description: `WAFv2 request inspection (${(requestsPerMonth / 1_000_000).toFixed(
+        1,
+      )}M requests/month)`,
       unit: "1M requests",
       quantity: requestsPerMonth / 1_000_000,
-      unit_price: AWS_WAF_PER_MILLION_REQUESTS,
+      unit_price: component("AWS_WAF_PER_MILLION_REQUESTS"),
       monthly_cost: requestCost,
     });
     totalMonthly += requestCost;
@@ -113,37 +96,40 @@ export function calculateWafCost(
       description: "WAF gateway (Application Gateway WAF v2)",
       unit: "Mo",
       quantity: 1,
-      unit_price: AZURE_WAF_GATEWAY_MONTHLY,
-      monthly_cost: AZURE_WAF_GATEWAY_MONTHLY,
+      unit_price: component("AZURE_WAF_GATEWAY_MONTHLY"),
+      monthly_cost: component("AZURE_WAF_GATEWAY_MONTHLY"),
     });
-    totalMonthly += AZURE_WAF_GATEWAY_MONTHLY;
+    totalMonthly += component("AZURE_WAF_GATEWAY_MONTHLY");
 
     // Rule fees
-    const ruleCost = ruleCount * AZURE_WAF_RULE_MONTHLY;
+    const ruleCost = ruleCount * component("AZURE_WAF_RULE_MONTHLY");
     breakdown.push({
       description: `WAF custom rules (${ruleCount} rules)`,
       unit: "rule/Mo",
       quantity: ruleCount,
-      unit_price: AZURE_WAF_RULE_MONTHLY,
+      unit_price: component("AZURE_WAF_RULE_MONTHLY"),
       monthly_cost: ruleCost,
     });
     totalMonthly += ruleCost;
 
     // Request fees
-    const requestCost = (requestsPerMonth / 1_000_000) * AZURE_WAF_PER_MILLION_REQUESTS;
+    const requestCost =
+      (requestsPerMonth / 1_000_000) * component("AZURE_WAF_PER_MILLION_REQUESTS");
     breakdown.push({
-      description: `WAF request processing (${(requestsPerMonth / 1_000_000).toFixed(1)}M requests/month)`,
+      description: `WAF request processing (${(requestsPerMonth / 1_000_000).toFixed(
+        1,
+      )}M requests/month)`,
       unit: "1M requests",
       quantity: requestsPerMonth / 1_000_000,
-      unit_price: AZURE_WAF_PER_MILLION_REQUESTS,
+      unit_price: component("AZURE_WAF_PER_MILLION_REQUESTS"),
       monthly_cost: requestCost,
     });
     totalMonthly += requestCost;
   } else {
     // GCP does not have a direct WAF equivalent in the same pricing model.
     // Google Cloud Armor is the closest service.
-    // $5/month per policy + $1/month per rule + $0.75/million requests
-    const policyFee = 5.0;
+
+    const policyFee = component("GCP_WAF_POLICY");
     breakdown.push({
       description: "Cloud Armor security policy",
       unit: "policy/Mo",
@@ -153,22 +139,24 @@ export function calculateWafCost(
     });
     totalMonthly += policyFee;
 
-    const ruleCost = ruleCount * 1.0;
+    const ruleCost = ruleCount * component("GCP_WAF_RULE");
     breakdown.push({
       description: `Cloud Armor rules (${ruleCount} rules)`,
       unit: "rule/Mo",
       quantity: ruleCount,
-      unit_price: 1.0,
+      unit_price: component("GCP_WAF_RULE"),
       monthly_cost: ruleCost,
     });
     totalMonthly += ruleCost;
 
-    const requestCost = (requestsPerMonth / 1_000_000) * 0.75;
+    const requestCost = (requestsPerMonth / 1_000_000) * component("GCP_WAF_MILLION");
     breakdown.push({
-      description: `Cloud Armor request evaluation (${(requestsPerMonth / 1_000_000).toFixed(1)}M requests/month)`,
+      description: `Cloud Armor request evaluation (${(requestsPerMonth / 1_000_000).toFixed(
+        1,
+      )}M requests/month)`,
       unit: "1M requests",
       quantity: requestsPerMonth / 1_000_000,
-      unit_price: 0.75,
+      unit_price: component("GCP_WAF_MILLION"),
       monthly_cost: requestCost,
     });
     totalMonthly += requestCost;
@@ -184,6 +172,6 @@ export function calculateWafCost(
     breakdown,
     confidence: hasExplicitRules && hasExplicitRequests ? "high" : "medium",
     notes,
-    pricingSource: "fallback",
+    pricingSource: "local",
   });
 }

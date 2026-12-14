@@ -7,7 +7,8 @@ import { parseTerraform } from "../parsers/index.js";
 import { mapRegion } from "../mapping/region-mapper.js";
 import { CostEngine } from "../calculator/cost-engine.js";
 import { generateOptimizations } from "../calculator/optimizer.js";
-import { calculateReservedPricing } from "../calculator/reserved.js";
+import { requireComplete } from "../pricing/policy.js";
+import { getPricingMetadata } from "../data/loader.js";
 import { iacFilesSchema, tfvarsField, providerEnum } from "../schemas/fragments.js";
 
 // ---------------------------------------------------------------------------
@@ -43,6 +44,7 @@ export async function optimizeCost(
 
   // Collect all cost estimates across every requested provider so the
   // optimizer can issue switch_provider recommendations when appropriate.
+  const coverage = [];
   const allEstimates: CostEstimate[] = [];
 
   for (const provider of params.providers as CloudProvider[]) {
@@ -52,31 +54,24 @@ export async function optimizeCost(
       provider,
       targetRegion,
     );
+    requireComplete(breakdown, inventory.parse_warnings);
+    coverage.push({
+      provider,
+      ...breakdown.coverage,
+      pricing_metadata: getPricingMetadata(breakdown),
+    });
     allEstimates.push(...breakdown.by_resource);
   }
 
   const recommendations = generateOptimizations(allEstimates, inventory.resources);
 
-  // Build reserved pricing comparisons for every resource that has a non-zero
-  // cost on the source provider so users can see committed-use savings at a
-  // glance without navigating to a separate tool call.
-  const sourceEstimates = allEstimates.filter(
-    (e) => e.provider === sourceProvider && e.monthly_cost > 0,
-  );
-
-  const reservedPricing = sourceEstimates.map((estimate) => ({
-    resource_id: estimate.resource_id,
-    resource_name: estimate.resource_name,
-    resource_type: estimate.resource_type,
-    provider: estimate.provider,
-    ...calculateReservedPricing(estimate.monthly_cost, estimate.provider),
-  }));
-
   const totalPotentialSavings = recommendations.reduce((sum, r) => sum + r.monthly_savings, 0);
 
   return {
     recommendations,
-    reserved_pricing: reservedPricing,
+    coverage,
+    reserved_pricing: [],
+    warnings: ["No approved reservation discount table. Savings are illustrative."],
     total_potential_savings: Math.round(totalPotentialSavings * 100) / 100,
   };
 }

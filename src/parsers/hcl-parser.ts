@@ -1,4 +1,3 @@
-import { parse } from "@cdktf/hcl2json";
 import { logger } from "../logger.js";
 import { sanitizeForMessage } from "../util/sanitize.js";
 
@@ -29,6 +28,7 @@ export async function parseHclToJson(
   }
 
   try {
+    const { parse } = await import("@cdktf/hcl2json");
     const result = await parse(filename, hclContent);
     logger.debug("Parsed HCL successfully", { filename });
     return result as Record<string, unknown>;

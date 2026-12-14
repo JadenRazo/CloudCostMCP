@@ -1,7 +1,6 @@
 import type { ParsedResource } from "../types/resources.js";
 import type { CostEstimate } from "../types/pricing.js";
 import type { OptimizationRecommendation } from "../types/reports.js";
-import { calculateReservedPricing } from "./reserved.js";
 
 // ---------------------------------------------------------------------------
 // Instance size heuristics
@@ -81,13 +80,6 @@ const COMPUTE_RESOURCE_TYPES = new Set([
   "google_container_node_pool",
 ]);
 
-const DATABASE_RESOURCE_TYPES = new Set([
-  "aws_db_instance",
-  "azurerm_postgresql_flexible_server",
-  "azurerm_mysql_flexible_server",
-  "google_sql_database_instance",
-]);
-
 const OBJECT_STORAGE_RESOURCE_TYPES = new Set([
   "aws_s3_bucket",
   "azurerm_storage_account",
@@ -104,7 +96,6 @@ const OBJECT_STORAGE_RESOURCE_TYPES = new Set([
  *
  * Recommendation types produced:
  *  - right_size:       Instance appears over-provisioned
- *  - reserved:         Switching to reserved/committed pricing would save money
  *  - switch_provider:  Another provider is significantly cheaper (>20% savings)
  *  - storage_tier:     Object storage could use a cheaper tier
  */
@@ -154,33 +145,6 @@ export function generateOptimizations(
       }
     }
 
-    // Reserved instance recommendation for compute and DB resources.
-    if (
-      resource &&
-      (COMPUTE_RESOURCE_TYPES.has(resource.type) || DATABASE_RESOURCE_TYPES.has(resource.type)) &&
-      current.monthly_cost > 0
-    ) {
-      const reserved = calculateReservedPricing(current.monthly_cost, current.provider);
-      const best = reserved.best_option;
-
-      if (best.percentage_savings >= 20) {
-        recommendations.push({
-          resource_id: resourceId,
-          resource_name: current.resource_name,
-          type: "reserved",
-          description:
-            `Switching to a ${best.term} ${best.payment.replace(/_/g, " ")} commitment ` +
-            `could save approximately ${best.percentage_savings}% per month.`,
-          current_monthly_cost: current.monthly_cost,
-          estimated_monthly_cost: best.monthly_cost,
-          monthly_savings: best.monthly_savings,
-          percentage_savings: best.percentage_savings,
-          confidence: "high",
-          provider: current.provider,
-        });
-      }
-    }
-
     // Switch provider recommendation (compare all provider estimates for the resource).
     if (resourceEstimates.length > 1 && current.monthly_cost > 0) {
       const cheapest = resourceEstimates.reduce(
@@ -198,8 +162,12 @@ export function generateOptimizations(
             resource_name: current.resource_name,
             type: "switch_provider",
             description:
-              `${cheapest.provider.toUpperCase()} offers this resource at $${cheapest.monthly_cost.toFixed(2)}/month ` +
-              `vs $${current.monthly_cost.toFixed(2)}/month on ${current.provider.toUpperCase()}, ` +
+              `${cheapest.provider.toUpperCase()} offers this resource at $${cheapest.monthly_cost.toFixed(
+                2,
+              )}/month ` +
+              `vs $${current.monthly_cost.toFixed(
+                2,
+              )}/month on ${current.provider.toUpperCase()}, ` +
               `saving approximately ${pct.toFixed(0)}%.`,
             current_monthly_cost: current.monthly_cost,
             estimated_monthly_cost: cheapest.monthly_cost,

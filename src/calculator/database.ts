@@ -100,21 +100,9 @@ export async function calculateDatabaseCost(
     .getDatabasePrice(effectiveInstance, targetRegion, engine);
 
   let instanceMonthlyCost = 0;
-  let pricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const pricingSource = "local" as const;
 
   if (dbPrice) {
-    const rawSource = dbPrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      pricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      pricingSource = "fallback";
-      notes.push(
-        `Pricing for ${effectiveInstance} uses bundled fallback data (live API unavailable)`,
-      );
-    } else {
-      pricingSource = "live";
-    }
-
     instanceMonthlyCost = dbPrice.price_per_unit * monthlyHours;
 
     // For GCP, apply the HA multiplier from the pricing data when multi-AZ.
@@ -131,7 +119,9 @@ export async function calculateDatabaseCost(
 
     const adjustedCost = instanceMonthlyCost * haMultiplier;
     breakdown.push({
-      description: `${effectiveInstance} DB instance (${monthlyHours}h/month)${isMultiAz ? " x" + haMultiplier + " (Multi-AZ)" : ""}`,
+      description: `${effectiveInstance} DB instance (${monthlyHours}h/month)${
+        isMultiAz ? " x" + haMultiplier + " (Multi-AZ)" : ""
+      }`,
       unit: "Hrs",
       quantity: monthlyHours * haMultiplier,
       unit_price: dbPrice.price_per_unit,

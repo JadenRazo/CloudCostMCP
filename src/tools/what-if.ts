@@ -1,3 +1,5 @@
+import { getPricingMetadata, type PricingMetadataBlock } from "../data/loader.js";
+import { requireComplete } from "../pricing/policy.js";
 import { z } from "zod";
 import type { CloudProvider, ParsedResource } from "../types/resources.js";
 import type { CloudCostConfig } from "../types/config.js";
@@ -59,6 +61,8 @@ export interface ResourceDiff {
 }
 
 export interface WhatIfResult {
+  coverage?: { complete: boolean };
+  pricing_metadata?: PricingMetadataBlock;
   provider: CloudProvider;
   region: string;
   original_total_monthly: number;
@@ -166,6 +170,8 @@ export async function whatIf(
     targetRegion,
   );
 
+  requireComplete(originalBreakdown, inventory.parse_warnings);
+  requireComplete(modifiedBreakdown);
   // Merge any additional warnings from the modified run, deduplicating.
   const allWarnings = [...new Set([...warnings, ...(modifiedBreakdown.warnings ?? [])])];
 
@@ -240,6 +246,8 @@ export async function whatIf(
   return {
     provider: targetProvider,
     region: targetRegion,
+    coverage: { complete: true },
+    pricing_metadata: getPricingMetadata(originalBreakdown, modifiedBreakdown),
     original_total_monthly: Math.round(origTotal * 100) / 100,
     new_total_monthly: Math.round(newTotal * 100) / 100,
     total_delta_monthly: totalDelta,

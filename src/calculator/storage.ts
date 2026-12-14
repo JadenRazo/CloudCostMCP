@@ -17,15 +17,6 @@ const BLOCK_STORAGE_RESOURCE_TYPES = new Set([
   "google_compute_disk",
 ]);
 
-// Provider-specific fallback storage types to use when the mapped type cannot
-// be priced (e.g. object storage class names that don't exist in EBS tables).
-// For AWS, gp3 is the general-purpose type with a reliable fallback price.
-const BLOCK_STORAGE_FALLBACK: Record<string, string> = {
-  aws: "gp3",
-  azure: "Premium_LRS",
-  gcp: "pd-ssd",
-};
-
 /**
  * Determines whether a parsed resource represents block storage (e.g. EBS,
  * Managed Disk, Persistent Disk) vs object storage (S3, Blob Storage, GCS).
@@ -81,48 +72,14 @@ export async function calculateStorageCost(
     }
   }
 
-  // Fetch price. For object storage, provider pricing APIs may not recognise
-  // storage-class names (e.g. "STANDARD", "Hot") as valid EBS/disk types.
-  // Fall back to a provider-appropriate block storage type so the estimate
-  // always produces a non-zero result for the caller.
-  let resolvedStorageType = mappedStorageType;
-  let storagePrice = await pricingEngine
+  const resolvedStorageType = mappedStorageType;
+  const storagePrice = await pricingEngine
     .getProvider(targetProvider)
     .getStoragePrice(resolvedStorageType, targetRegion, sizeGb);
-
-  if (!storagePrice && !block) {
-    // Object storage class could not be priced directly; use the provider's
-    // general-purpose block storage fallback rate as a proxy.
-    const fallbackType = BLOCK_STORAGE_FALLBACK[targetProvider];
-    if (fallbackType) {
-      storagePrice = await pricingEngine
-        .getProvider(targetProvider)
-        .getStoragePrice(fallbackType, targetRegion, sizeGb);
-      if (storagePrice) {
-        resolvedStorageType = fallbackType;
-        notes.push(
-          `Object storage class "${mappedStorageType}" not directly priced; using ${fallbackType} rate as an approximation`,
-        );
-      }
-    }
-  }
-
   let totalMonthly = 0;
-  let pricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const pricingSource = "local" as const;
 
   if (storagePrice) {
-    const rawSource = storagePrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      pricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      pricingSource = "fallback";
-      notes.push(
-        `Pricing for ${resolvedStorageType} uses bundled fallback data (live API unavailable)`,
-      );
-    } else {
-      pricingSource = "live";
-    }
-
     totalMonthly = storagePrice.price_per_unit * sizeGb;
     breakdown.push({
       description: `${block ? "Block" : "Object"} storage ${resolvedStorageType} (${sizeGb} GB)`,

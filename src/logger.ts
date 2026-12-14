@@ -24,7 +24,7 @@ function log(level: LogLevel, message: string, data?: unknown): void {
     ? `[${timestamp}] ${level.toUpperCase()}: ${message} ${JSON.stringify(data)}`
     : `[${timestamp}] ${level.toUpperCase()}: ${message}`;
   // MCP uses stdout for JSON-RPC, so all logs go to stderr
-  process.stderr.write(entry + "\n");
+  process.stderr.write(redact(entry) + "\n");
 }
 
 export const logger = {
@@ -33,3 +33,8 @@ export const logger = {
   warn: (msg: string, data?: unknown) => log("warn", msg, data),
   error: (msg: string, data?: unknown) => log("error", msg, data),
 };
+
+export function redact(value: string) {
+  const secret = process.env.GCP_PRICING_API_KEY;
+  return secret ? value.replaceAll(secret, "[redacted]") : value;
+}

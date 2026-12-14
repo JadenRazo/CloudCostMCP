@@ -1,16 +1,12 @@
+import { getPricingMetadata } from "../data/loader.js";
 import type { ProviderComparison } from "../types/pricing.js";
 import type { ParsedResource } from "../types/resources.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { ReportOptions } from "../types/reports.js";
 import { generateOptimizations } from "../calculator/optimizer.js";
 import { calculateProjection } from "../calculator/projection.js";
-import { calculateReservedPricing } from "../calculator/reserved.js";
 
 const _PROVIDERS: CloudProvider[] = ["aws", "azure", "gcp"];
-
-function formatUsd(amount: number): string {
-  return `$${amount.toFixed(2)}`;
-}
 
 function providerLabel(provider: CloudProvider): string {
   switch (provider) {
@@ -40,6 +36,9 @@ export function generateMarkdownReport(
   options: Partial<ReportOptions> = {},
   parseWarnings: string[] = [],
 ): string {
+  const currency = comparison.comparisons[0]?.currency ?? "USD";
+  const formatAmount = (amount: number) =>
+    (currency === "USD" ? "$" : currency + " ") + amount.toFixed(2);
   const includeBreakdown = options.include_breakdown !== false;
   const includeRecommendations = options.include_recommendations !== false;
   const _monthlyHours = (options as { monthly_hours?: number }).monthly_hours ?? 730;
@@ -60,6 +59,32 @@ export function generateMarkdownReport(
   );
 
   // ---------------------------------------------------------------------------
+  const complete = comparison.comparisons.every((b) => b.coverage?.complete !== false);
+  for (const b of comparison.comparisons) {
+    if (!b.coverage) continue;
+    const meta = getPricingMetadata(b);
+    lines.push(
+      "> " +
+        b.provider +
+        " " +
+        b.currency +
+        " " +
+        (b.coverage.complete
+          ? "complete"
+          : "INCOMPLETE - supply missing rates and check parser warnings") +
+        " " +
+        b.coverage.priced +
+        "/" +
+        b.coverage.requested +
+        " " +
+        meta.source +
+        " as of " +
+        (meta.as_of ?? "unknown") +
+        " (" +
+        meta.staleness +
+        ")",
+    );
+  }
   // Summary table
   // ---------------------------------------------------------------------------
   lines.push(`## Summary`, ``);
@@ -76,18 +101,24 @@ export function generateMarkdownReport(
   );
 
   for (const breakdown of comparison.comparisons) {
+    if (breakdown.coverage?.complete === false) {
+      lines.push("| " + providerLabel(breakdown.provider) + " | Incomplete | Incomplete | N/A |");
+      continue;
+    }
     const diff = breakdown.total_monthly - sourceMonthly;
     const diffLabel =
-      breakdown.provider === comparison.source_provider
+      !complete || !sourceBreakdown || breakdown.provider === comparison.source_provider
         ? "—"
         : diff < 0
-          ? `${formatUsd(Math.abs(diff))} cheaper`
-          : diff > 0
-            ? `${formatUsd(diff)} more expensive`
-            : "same cost";
+        ? `${formatAmount(Math.abs(diff))} cheaper`
+        : diff > 0
+        ? `${formatAmount(diff)} more expensive`
+        : "same cost";
 
     lines.push(
-      `| ${providerLabel(breakdown.provider)} | ${formatUsd(breakdown.total_monthly)} | ${formatUsd(breakdown.total_yearly)} | ${diffLabel} |`,
+      `| ${providerLabel(breakdown.provider)} | ${formatAmount(
+        breakdown.total_monthly,
+      )} | ${formatAmount(breakdown.total_yearly)} | ${diffLabel} |`,
     );
   }
   lines.push(``);
@@ -103,13 +134,16 @@ export function generateMarkdownReport(
     );
     for (const s of comparison.savings_summary) {
       const savings = s.difference_from_source;
-      const savingsLabel = savings < 0 ? formatUsd(Math.abs(savings)) : `-${formatUsd(savings)}`;
+      const savingsLabel =
+        savings < 0 ? formatAmount(Math.abs(savings)) : `-${formatAmount(savings)}`;
       const pct =
         s.percentage_difference < 0
           ? `${Math.abs(s.percentage_difference).toFixed(1)}% cheaper`
           : `${s.percentage_difference.toFixed(1)}% more`;
       lines.push(
-        `| ${providerLabel(s.provider)} | ${formatUsd(s.total_monthly)} | ${savingsLabel} | ${pct} |`,
+        `| ${providerLabel(s.provider)} | ${formatAmount(
+          s.total_monthly,
+        )} | ${savingsLabel} | ${pct} |`,
       );
     }
     lines.push(``);
@@ -136,7 +170,7 @@ export function generateMarkdownReport(
 
     const tagKey = options.group_by === "tag" ? options.group_by_tag_key : undefined;
 
-    if (tagKey) {
+    if (tagKey && complete) {
       // -----------------------------------------------------------------------
       // Tag grouping: build group map before the detail section
       // -----------------------------------------------------------------------
@@ -181,7 +215,7 @@ export function generateMarkdownReport(
 
       for (const tagVal of sortedTagValues) {
         const totals = groupTotals.get(tagVal)!;
-        lines.push(`| ${tagVal} | ${totals.count} | ${formatUsd(totals.monthly)} |`);
+        lines.push(`| ${tagVal} | ${totals.count} | ${formatAmount(totals.monthly)} |`);
       }
       lines.push(``);
 
@@ -197,7 +231,9 @@ export function generateMarkdownReport(
         );
         for (const resource of groupResources) {
           const costs = costMatrix.get(resource.id) ?? {};
-          const costCols = presentProviders.map((p) => formatUsd(costs[p] ?? 0)).join(" | ");
+          const costCols = presentProviders
+            .map((p) => (costs[p] === undefined ? "N/A" : formatAmount(costs[p])))
+            .join(" | ");
           lines.push(`| ${resource.name} | ${resource.type} | ${costCols} |`);
         }
         lines.push(``);
@@ -214,7 +250,9 @@ export function generateMarkdownReport(
 
       for (const resource of resources) {
         const costs = costMatrix.get(resource.id) ?? {};
-        const costCols = presentProviders.map((p) => formatUsd(costs[p] ?? 0)).join(" | ");
+        const costCols = presentProviders
+          .map((p) => (costs[p] === undefined ? "N/A" : formatAmount(costs[p])))
+          .join(" | ");
         lines.push(`| ${resource.name} | ${resource.type} | ${costCols} |`);
       }
       lines.push(``);
@@ -224,7 +262,7 @@ export function generateMarkdownReport(
   // ---------------------------------------------------------------------------
   // Optimisation recommendations
   // ---------------------------------------------------------------------------
-  if (includeRecommendations) {
+  if (complete && includeRecommendations) {
     // Collect all estimates across all provider breakdowns.
     const allEstimates = comparison.comparisons.flatMap((b) => b.by_resource);
     const recommendations = generateOptimizations(allEstimates, resources);
@@ -233,14 +271,16 @@ export function generateMarkdownReport(
       lines.push(`## Savings Recommendations`, ``);
 
       for (const rec of recommendations) {
-        const savingsLabel = `${formatUsd(rec.monthly_savings)}/month (${rec.percentage_savings}%)`;
+        const savingsLabel = `${formatAmount(rec.monthly_savings)}/month (${
+          rec.percentage_savings
+        }%)`;
         lines.push(
           `### ${rec.resource_name} – ${rec.type.replace(/_/g, " ")}`,
           ``,
           `${rec.description}`,
           ``,
-          `- **Current cost:** ${formatUsd(rec.current_monthly_cost)}/month`,
-          `- **Estimated after:** ${formatUsd(rec.estimated_monthly_cost)}/month`,
+          `- **Current cost:** ${formatAmount(rec.current_monthly_cost)}/month`,
+          `- **Estimated after:** ${formatAmount(rec.estimated_monthly_cost)}/month`,
           `- **Potential savings:** ${savingsLabel}`,
           `- **Confidence:** ${rec.confidence}`,
           ``,
@@ -254,22 +294,8 @@ export function generateMarkdownReport(
   // ---------------------------------------------------------------------------
   // Cost Projection
   // ---------------------------------------------------------------------------
-  if (sourceMonthly > 0) {
-    // Build reserved input from the source provider's monthly total if we have it.
-    const reservedComparison = sourceBreakdown
-      ? calculateReservedPricing(sourceBreakdown.total_monthly, comparison.source_provider)
-      : null;
-
-    const reservedInput = reservedComparison
-      ? {
-          best_reserved: {
-            monthly_cost: reservedComparison.best_option.monthly_cost,
-            term: reservedComparison.best_option.term,
-          },
-        }
-      : null;
-
-    const projection = calculateProjection(sourceMonthly, reservedInput);
+  if (complete && sourceMonthly > 0) {
+    const projection = calculateProjection(sourceMonthly, null);
 
     lines.push(`## Cost Projection`, ``);
     lines.push(
@@ -279,12 +305,14 @@ export function generateMarkdownReport(
 
     for (const p of projection.projections) {
       const timeLabel = p.months === 1 ? "1 month" : `${p.months} months`;
-      const reservedCol = p.reserved_total !== null ? formatUsd(p.reserved_total) : "N/A";
-      const savingsCol = p.savings !== null ? formatUsd(p.savings) : "N/A";
+      const reservedCol = p.reserved_total !== null ? formatAmount(p.reserved_total) : "N/A";
+      const savingsCol = p.savings !== null ? formatAmount(p.savings) : "N/A";
       const savingsPctCol =
         p.savings_percentage !== null ? `${p.savings_percentage.toFixed(1)}%` : "N/A";
       lines.push(
-        `| ${timeLabel} | ${formatUsd(p.on_demand_total)} | ${reservedCol} | ${savingsCol} | ${savingsPctCol} |`,
+        `| ${timeLabel} | ${formatAmount(
+          p.on_demand_total,
+        )} | ${reservedCol} | ${savingsCol} | ${savingsPctCol} |`,
       );
     }
     lines.push(``);

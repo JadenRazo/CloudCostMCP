@@ -1,3 +1,5 @@
+> Historical 1.x documentation. Pricing, caching, automation and release instructions below are obsolete. See [migration](PRICING_MIGRATION.md) and [pricing policy](PRICING_POLICY.md) before use.
+
 # Architecture
 
 This document describes the internal structure of CloudCost MCP, the data flow from IaC input to cost output, the key design decisions, and the extension points for adding providers, resource types, and output formats.

@@ -25,7 +25,6 @@ jobs:
 
     permissions:
       contents: read
-      pull-requests: write
 
     steps:
       - name: Checkout
@@ -36,7 +35,12 @@ jobs:
 
       - name: Run CloudCost estimate
         uses: ./.github/actions/cost-estimate
+        # Provide synthetic or explicitly licensed data on the runner before this step.
+        env:
+          CLOUDCOST_RATES_FILE: ${{ runner.temp }}/approved.rates.json
+          CLOUDCOST_OFFLINE: "true"
         with:
+          post_comment: "false"
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # Optionally pin a specific directory instead of auto-detecting:
           # terraform_dir: "./terraform"

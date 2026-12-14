@@ -102,7 +102,7 @@ describe("generateCsvReport — resource rows", () => {
     expect(rows[0]!["AWS Monthly"]).toBe("75.50");
   });
 
-  it("shows 0.00 for providers with no cost data", () => {
+  it("shows N/A for providers with no cost data", () => {
     const resource = makeResource({ id: "vm-1" });
     const breakdown = makeBreakdown({
       provider: "aws",
@@ -111,8 +111,8 @@ describe("generateCsvReport — resource rows", () => {
     const comparison = makeComparison({ comparisons: [breakdown] });
 
     const rows = parseCsv(generateCsvReport(comparison, [resource]));
-    expect(rows[0]!["Azure Monthly"]).toBe("0.00");
-    expect(rows[0]!["GCP Monthly"]).toBe("0.00");
+    expect(rows[0]!["Azure Monthly"]).toBe("N/A");
+    expect(rows[0]!["GCP Monthly"]).toBe("N/A");
   });
 });
 

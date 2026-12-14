@@ -10,7 +10,7 @@ const { version } = require("../package.json") as { version: string };
 
 /**
  * Starts the MCP server on stdio and returns a shutdown hook that closes the
- * server connection and releases shared resources (the SQLite pricing cache).
+ * server connection and releases shared resources.
  */
 export async function startServer(): Promise<() => Promise<void>> {
   const config = loadConfig();

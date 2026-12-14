@@ -22,12 +22,12 @@ describe("parseCsvLine", () => {
 
   it("parses a realistic AWS bulk pricing data row", () => {
     const row =
-      '"ABC123","JRTCKXETXF","ABC123.JRTCKXETXF.6YS6EN2CT7","OnDemand","$0.096 per On Demand Linux m5.large Instance Hour","2024-01-01T00:00:00Z","0","Inf","Hrs","0.0960000000","USD"';
+      '"ABC123","JRTCKXETXF","ABC123.JRTCKXETXF.6YS6EN2CT7","OnDemand","$9.876 per On Demand Linux sample.sku Instance Hour","2024-01-01T00:00:00Z","0","Inf","Hrs","9.8760000000","USD"';
     const fields = parseCsvLine(row);
     expect(fields).toHaveLength(11);
     expect(fields[0]).toBe("ABC123");
     expect(fields[3]).toBe("OnDemand");
-    expect(fields[9]).toBe("0.0960000000");
+    expect(fields[9]).toBe("9.8760000000");
     expect(fields[10]).toBe("USD");
   });
 

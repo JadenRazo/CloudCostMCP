@@ -1,3 +1,4 @@
+import { redact } from "./logger.js";
 /**
  * CloudCost MCP CLI
  *
@@ -120,11 +121,15 @@ export function validateArgs(args: ParsedArgs): string | null {
     return `Invalid --format "${args.format}". Must be one of: ${VALID_FORMATS.join(", ")}`;
   }
   if (!(SUPPORTED_CURRENCIES as readonly string[]).includes(args.currency)) {
-    return `Invalid --currency "${args.currency}". Must be one of: ${SUPPORTED_CURRENCIES.join(", ")}`;
+    return `Invalid --currency "${args.currency}". Must be one of: ${SUPPORTED_CURRENCIES.join(
+      ", ",
+    )}`;
   }
   for (const p of args.providers) {
     if (!VALID_PROVIDERS.includes(p as ValidProvider)) {
-      return `Invalid provider "${p}" in --providers. Must be a comma-separated list of: ${VALID_PROVIDERS.join(", ")}`;
+      return `Invalid provider "${p}" in --providers. Must be a comma-separated list of: ${VALID_PROVIDERS.join(
+        ", ",
+      )}`;
     }
   }
   return null;
@@ -193,16 +198,16 @@ function loadTfvars(inputPath: string): string | undefined {
 // ---------------------------------------------------------------------------
 
 function printJson(data: unknown): void {
-  process.stdout.write(JSON.stringify(data, null, 2) + "\n");
+  process.stdout.write(redact(JSON.stringify(data, null, 2) + "\n"));
 }
 
 function printText(data: unknown): void {
   if (typeof data === "string") {
-    process.stdout.write(data + "\n");
+    process.stdout.write(redact(data + "\n"));
     return;
   }
   // For structured objects, pretty-print JSON
-  process.stdout.write(JSON.stringify(data, null, 2) + "\n");
+  process.stdout.write(redact(JSON.stringify(data, null, 2) + "\n"));
 }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +280,8 @@ async function runEstimate(
     config,
   );
 
+  if ((result as { coverage?: { complete: boolean } }).coverage?.complete === false)
+    process.exitCode = 2;
   if (args.json) {
     printJson(result);
   } else {
@@ -305,6 +312,8 @@ async function runCompare(
     config,
   );
 
+  if ((result as { coverage?: { complete: boolean } }).coverage?.complete === false)
+    process.exitCode = 2;
   if (args.json) {
     printJson(result);
   } else {
@@ -369,7 +378,9 @@ async function runWhatIf(
     parsedChanges = JSON.parse(readFileSync(changesPath, "utf-8"));
   } catch (err) {
     throw new Error(
-      `Failed to parse changes file "${changesPath}": ${err instanceof Error ? err.message : String(err)}`,
+      `Failed to parse changes file "${changesPath}": ${
+        err instanceof Error ? err.message : String(err)
+      }`,
     );
   }
 
@@ -447,20 +458,20 @@ async function main(): Promise<void> {
 
   const validCommands = ["analyze", "estimate", "compare", "optimize", "what-if"];
   if (!validCommands.includes(args.command)) {
-    process.stderr.write(`Unknown command: ${args.command}\n`);
+    process.stderr.write(redact(`Unknown command: ${args.command}\n`));
     printUsage();
     process.exit(1);
   }
 
   if (!args.path) {
-    process.stderr.write(`Error: path argument is required\n`);
+    process.stderr.write(redact(`Error: path argument is required\n`));
     printUsage();
     process.exit(1);
   }
 
   const argError = validateArgs(args);
   if (argError) {
-    process.stderr.write(`Error: ${argError}\n\n`);
+    process.stderr.write(redact(`Error: ${argError}\n\n`));
     printUsage();
     process.exit(1);
   }
@@ -473,14 +484,16 @@ async function main(): Promise<void> {
     tfvars = loadTfvars(args.path);
   } catch (err) {
     process.stderr.write(
-      `Error loading Terraform files: ${err instanceof Error ? err.message : String(err)}\n`,
+      redact(
+        `Error loading Terraform files: ${err instanceof Error ? err.message : String(err)}\n`,
+      ),
     );
     process.exit(1);
   }
 
   const config = loadConfig();
   const cache = new PricingCache(config.cache.db_path);
-  const pricingEngine = new PricingEngine(cache, config);
+  const pricingEngine = new PricingEngine(cache, config, "cli");
 
   try {
     switch (args.command) {
@@ -501,7 +514,7 @@ async function main(): Promise<void> {
         break;
     }
   } catch (err) {
-    process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(redact(`Error: ${err instanceof Error ? err.message : String(err)}\n`));
     process.exit(1);
   } finally {
     cache.close();
@@ -525,7 +538,9 @@ function isMainModule(): boolean {
 
 if (isMainModule()) {
   main().catch((err) => {
-    process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(
+      redact(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`),
+    );
     process.exit(1);
   });
 }

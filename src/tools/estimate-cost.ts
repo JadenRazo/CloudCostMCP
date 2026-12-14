@@ -53,6 +53,7 @@ export async function estimateCost(
     inventory.resources,
     targetProvider,
     targetRegion,
+    inventory.parse_warnings,
   );
 
   // Surface parse warnings alongside the cost breakdown so callers have a
@@ -99,8 +100,16 @@ export async function estimateCost(
 
   return {
     ...convertedRest,
+    ...(breakdown.coverage?.complete === false
+      ? {
+          known_monthly: converted.total_monthly,
+          known_yearly: converted.total_yearly,
+          total_monthly: null,
+          total_yearly: null,
+        }
+      : {}),
     by_resource: byResource,
     warnings: allWarnings,
-    pricing_metadata: getPricingMetadata(targetProvider),
+    pricing_metadata: getPricingMetadata(breakdown),
   };
 }

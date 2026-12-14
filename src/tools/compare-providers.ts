@@ -57,7 +57,12 @@ export async function compareProviders(
   const breakdowns = await Promise.all(
     providerList.map((provider) => {
       const targetRegion = mapRegion(inventory.region, sourceProvider, provider);
-      return costEngine.calculateBreakdown(inventory.resources, provider, targetRegion);
+      return costEngine.calculateBreakdown(
+        inventory.resources,
+        provider,
+        targetRegion,
+        inventory.parse_warnings,
+      );
     }),
   );
   comparisons.push(...breakdowns);
@@ -76,21 +81,29 @@ export async function compareProviders(
       ? comparisons.map((b) => convertBreakdownCurrency(b, currency))
       : comparisons;
 
-  const savingsSummary: SavingsSummary[] = convertedComparisons.map((b) => {
-    // Use original USD monthly figures for percentage calculation when converted.
-    const bMonthlyUsd =
-      currency !== "USD"
-        ? (b as ReturnType<typeof convertBreakdownCurrency>).original_usd.total_monthly
-        : b.total_monthly;
-    const diff = b.total_monthly - convertCurrency(sourceMonthly, currency);
-    const pct = sourceMonthly !== 0 ? ((bMonthlyUsd - sourceMonthly) / sourceMonthly) * 100 : 0;
-    return {
-      provider: b.provider,
-      total_monthly: b.total_monthly,
-      difference_from_source: Math.round(diff * 100) / 100,
-      percentage_difference: Math.round(pct * 10) / 10,
-    };
-  });
+  const coverage = {
+    complete: comparisons.length > 0 && comparisons.every((b) => b.coverage?.complete === true),
+    providers: comparisons.map((b) => ({ provider: b.provider, ...b.coverage })),
+  };
+  const savingsSummary: SavingsSummary[] =
+    !coverage.complete || !comparisons.some((b) => b.provider === sourceProvider)
+      ? []
+      : convertedComparisons.map((b) => {
+          // Use original USD monthly figures for percentage calculation when converted.
+          const bMonthlyUsd =
+            currency !== "USD"
+              ? (b as ReturnType<typeof convertBreakdownCurrency>).original_usd.total_monthly
+              : b.total_monthly;
+          const diff = b.total_monthly - convertCurrency(sourceMonthly, currency);
+          const pct =
+            sourceMonthly !== 0 ? ((bMonthlyUsd - sourceMonthly) / sourceMonthly) * 100 : 0;
+          return {
+            provider: b.provider,
+            total_monthly: b.total_monthly,
+            difference_from_source: Math.round(diff * 100) / 100,
+            percentage_difference: Math.round(pct * 10) / 10,
+          };
+        });
 
   const comparison: ProviderComparison = {
     source_provider: sourceProvider,
@@ -124,8 +137,10 @@ export async function compareProviders(
 
   const dedupedWarnings = [...new Set([...parseWarnings, ...allWarnings])];
 
-  // Freshness of the bundled pricing data backing each compared provider.
-  const pricingMetadata = Object.fromEntries(providerList.map((p) => [p, getPricingMetadata(p)]));
+  // Freshness of the rate evidence backing each compared provider.
+  const pricingMetadata = Object.fromEntries(
+    comparisons.map((b) => [b.provider, getPricingMetadata(b)]),
+  );
 
   if (params.format === "json") {
     // The JSON report already contains the full structured data; returning
@@ -134,6 +149,7 @@ export async function compareProviders(
       report,
       format: params.format,
       warnings: dedupedWarnings,
+      coverage,
       pricing_metadata: pricingMetadata,
     };
   }
@@ -145,8 +161,9 @@ export async function compareProviders(
     savings_summary: comparison.savings_summary,
     providers: convertedComparisons.map((b) => ({
       provider: b.provider,
-      total_monthly: b.total_monthly,
-      total_yearly: b.total_yearly,
+      coverage: b.coverage,
+      total_monthly: b.coverage?.complete ? b.total_monthly : null,
+      total_yearly: b.coverage?.complete ? b.total_yearly : null,
       resource_count: b.by_resource.length,
     })),
   };
@@ -156,6 +173,7 @@ export async function compareProviders(
     format: params.format,
     comparison: comparisonSummary,
     warnings: dedupedWarnings,
+    coverage,
     pricing_metadata: pricingMetadata,
   };
 }

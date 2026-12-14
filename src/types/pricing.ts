@@ -35,7 +35,8 @@ export interface CostEstimate {
   breakdown: CostLineItem[];
   confidence: "high" | "medium" | "low";
   notes: string[];
-  pricing_source: "live" | "fallback" | "bundled" | "spot-estimate";
+  provenance?: import("../pricing/policy.js").Evidence[];
+  pricing_source: "local" | "live";
 }
 
 export interface CostLineItem {
@@ -47,6 +48,13 @@ export interface CostLineItem {
 }
 
 export interface CostBreakdown {
+  pricing_model?: string;
+  coverage?: {
+    complete: boolean;
+    priced: number;
+    requested: number;
+    missing: { resource_id: string; reason: string }[];
+  };
   provider: CloudProvider;
   region: string;
   total_monthly: number;

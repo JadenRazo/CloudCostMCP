@@ -21,16 +21,13 @@ describe("release delivery contract", () => {
     expect(install.run).toBe(`npm install -g ${pkg.name}@${pkg.version}`);
   });
 
-  it("blocks publishing on production advisories and stale pricing", () => {
+  it("blocks publishing on production advisories and unsafe package contents", () => {
     const steps = publish.jobs.publish.steps;
     const publishIndex = steps.findIndex((step: { run?: string }) =>
       step.run?.startsWith("npm publish"),
     );
     expect(publishIndex).toBeGreaterThan(0);
-    for (const command of [
-      "npm audit --audit-level=high --omit=dev",
-      "npx tsx scripts/check-freshness.ts",
-    ]) {
+    for (const command of ["npm audit --audit-level=high --omit=dev", "npm run verify:package"]) {
       const gateIndex = steps.findIndex((step: { run?: string }) => step.run === command);
       expect(gateIndex).toBeGreaterThanOrEqual(0);
       expect(gateIndex).toBeLessThan(publishIndex);

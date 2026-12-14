@@ -31,18 +31,9 @@ export async function calculateKubernetesCost(
   const k8sPrice = await pricingEngine.getProvider(targetProvider).getKubernetesPrice(targetRegion);
 
   let totalMonthly = 0;
-  let pricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const pricingSource = "local" as const;
 
   if (k8sPrice) {
-    const rawSource = k8sPrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      pricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      pricingSource = "fallback";
-    } else {
-      pricingSource = "live";
-    }
-
     const controlPlaneCost = k8sPrice.price_per_unit * monthlyHours;
     breakdown.push({
       description: `Kubernetes control plane (${monthlyHours}h/month)`,
@@ -87,7 +78,7 @@ export async function calculateKubernetesCost(
         monthlyHours,
       );
 
-      if (nodeCostEstimate.monthly_cost > 0) {
+      if (nodeCostEstimate.monthly_cost >= 0) {
         const nodeGroupCost = nodeCostEstimate.monthly_cost * nodeCount;
         breakdown.push({
           description: `${nodeCount}x node (${nodeInstanceType}) compute`,
@@ -100,9 +91,7 @@ export async function calculateKubernetesCost(
         notes.push(`Node cost estimated for ${nodeCount} nodes of type ${nodeInstanceType}`);
       }
     } else {
-      notes.push(
-        `node_count=${nodeCount} specified but no instance_type found; node compute cost excluded`,
-      );
+      throw new Error("Missing node type");
     }
   }
 
