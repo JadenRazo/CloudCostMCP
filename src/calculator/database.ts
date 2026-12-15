@@ -6,6 +6,23 @@ import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { mapInstance } from "../mapping/instance-mapper.js";
 import { mapStorageType } from "../mapping/storage-mapper.js";
 import { logger } from "../logger.js";
+import { Unavailable } from "../pricing/policy.js";
+
+/**
+ * Reads multi_az as written. A what-if change or a parser can leave text here,
+ * and text must not turn Multi-AZ on merely by being non-empty.
+ */
+function readMultiAz(value: unknown): boolean {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return true;
+  const text =
+    typeof value === "string" || typeof value === "number"
+      ? String(value).trim().toLowerCase()
+      : "";
+  if (text === "true" || text === "1") return true;
+  if (text === "false" || text === "0") return false;
+  throw new Unavailable("Cannot read multi_az. Set it to true or false.");
+}
 
 // AWS RDS instance classes use the "db." prefix. For spec-based mapping to
 // Azure/GCP we strip the prefix, find the nearest compute equivalent, and
@@ -43,13 +60,16 @@ export async function calculateDatabaseCost(
     resource.attributes.tier ??
     "";
 
-  const isMultiAz = Boolean(resource.attributes.multi_az);
+  const isMultiAz = readMultiAz(resource.attributes.multi_az);
   const allocatedStorageGb =
     (resource.attributes.allocated_storage as number | undefined) ??
     resource.attributes.storage_size_gb ??
     0;
-  const engine = resource.attributes.engine ?? "MySQL";
-  if (!resource.attributes.engine) notes.push("No database engine declared; MySQL assumed");
+  // An empty engine is an undeclared one.
+  const declaredEngine =
+    typeof resource.attributes.engine === "string" ? resource.attributes.engine.trim() : "";
+  const engine = declaredEngine || "MySQL";
+  if (!declaredEngine) notes.push("No database engine declared; MySQL assumed");
 
   // Map instance class to target provider equivalent.
   // Strip the "db." prefix for AWS classes before feeding into the generic
@@ -149,6 +169,7 @@ export async function calculateDatabaseCost(
     const storageType = declaredType
       ? (mapStorageType(declaredType, resource.provider, targetProvider) ?? declaredType)
       : (mapStorageType("gp3", "aws", targetProvider) ?? "gp3");
+    if (!declaredType) notes.push(`No database storage type declared; ${storageType} assumed`);
     const storagePrice = await pricingEngine
       .getProvider(targetProvider)
       .getStoragePrice(storageType, targetRegion, allocatedStorageGb, {

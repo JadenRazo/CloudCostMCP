@@ -251,6 +251,25 @@ const offers: Record<string, string> = {
       usageType: "EUW2-RDS:Multi-AZ-GP3-Storage",
       PricePerUnit: "87",
     },
+    // The usage type must match whole, not merely contain the one asked for.
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "PostgreSQL",
+      "Deployment Option": "Single-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:GP3-Storage-Other",
+      PricePerUnit: "86",
+    },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "PostgreSQL",
+      "Deployment Option": "Multi-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:Multi-AZ-GP3-Storage-Other",
+      PricePerUnit: "85",
+    },
     // us-east-1 usage types carry no region prefix.
     {
       "Product Family": "Database Storage",
@@ -261,6 +280,16 @@ const offers: Record<string, string> = {
       usageType: "RDS:GP3-Storage",
       "Region Code": "us-east-1",
       PricePerUnit: "0.125",
+    },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "MySQL",
+      "Deployment Option": "Multi-AZ",
+      Unit: "GB-Mo",
+      usageType: "RDS:Multi-AZ-GP3-Storage",
+      "Region Code": "us-east-1",
+      PricePerUnit: "0.375",
     },
   ]),
   AWSELB: csv([
@@ -655,6 +684,10 @@ describe("AWS offer files", () => {
     await expect(
       engine().getProvider("azure").getStoragePrice("Premium_LRS", "uksouth", 20, use),
     ).rejects.toThrow(/Live lookup does not cover this rate/);
+    expect(
+      (await aws.getStoragePrice("gp3", "us-east-1", 20, { database: "mysql", multiAz: true }))
+        .price_per_unit,
+    ).toBe(0.375);
   });
 
   it("prices load balancers and the EKS control plane without trust-store, Outposts or extended-support rows", async () => {
