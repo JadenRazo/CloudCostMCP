@@ -15,7 +15,7 @@ async function closeAndExit(code: number): Promise<void> {
   try {
     await shutdown?.();
   } catch (err) {
-    const msg = err instanceof Error ? err.stack ?? err.message : String(err);
+    const msg = err instanceof Error ? (err.stack ?? err.message) : String(err);
     process.stderr.write(redact(`Error during shutdown: ${msg}\n`));
   }
   process.exit(code);
@@ -35,7 +35,7 @@ process.on("uncaughtException", (err) => {
 });
 
 process.on("unhandledRejection", (reason) => {
-  const msg = reason instanceof Error ? reason.stack ?? reason.message : String(reason);
+  const msg = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
   process.stderr.write(redact(`Unhandled rejection: ${msg}\n`));
   void closeAndExit(1);
 });
@@ -45,7 +45,7 @@ startServer()
     shutdown = stop;
   })
   .catch((err: unknown) => {
-    const msg = err instanceof Error ? err.stack ?? err.message : String(err);
+    const msg = err instanceof Error ? (err.stack ?? err.message) : String(err);
     process.stderr.write(redact(`Failed to start server: ${msg}\n`));
     process.exit(1);
   });
