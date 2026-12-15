@@ -53,11 +53,6 @@ export function calculateContainerRegistryCost(
     const sku = rawSku.toLowerCase();
     pricePerGb = component("AZURE_ACR_STORAGE_PRICE:" + sku);
     tierLabel = `ACR ${rawSku}`;
-    if (!component("AZURE_ACR_STORAGE_PRICE:" + sku)) {
-      notes.push(
-        `Unknown Azure Container Registry SKU "${rawSku}"; defaulting to Basic tier pricing`,
-      );
-    }
   } else {
     // gcp
     pricePerGb = component("GCP_ARTIFACT_REGISTRY_STORAGE_PRICE_PER_GB");

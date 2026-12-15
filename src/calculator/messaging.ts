@@ -141,7 +141,16 @@ export function calculateMessagingCost(
       );
     } else {
       // Basic tier
-      totalMonthly += component("AZURE_SERVICE_BUS_BASIC_MONTHLY");
+      const baseFee = component("AZURE_SERVICE_BUS_BASIC_MONTHLY");
+      if (baseFee > 0)
+        breakdown.push({
+          description: "Service Bus Basic tier base fee",
+          unit: "Mo",
+          quantity: 1,
+          unit_price: baseFee,
+          monthly_cost: baseFee,
+        });
+      totalMonthly += baseFee;
       const opsCost =
         (messagesPerMonth / 1_000_000) * component("AZURE_SERVICE_BUS_BASIC_PER_MILLION_OPS");
       breakdown.push({

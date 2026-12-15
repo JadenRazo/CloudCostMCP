@@ -1,6 +1,6 @@
-import { component } from "../pricing/policy.js";
+import { Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
-import { makeCostEstimate } from "./estimate-factory.js";
+import { makeCostEstimate, noteAssumption } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
@@ -42,32 +42,33 @@ export async function calculateNatGatewayCost(
       monthly_cost: hourlyCharge,
     });
     totalMonthly += hourlyCharge;
+    noteAssumption(notes, natPrice);
 
-    // Data processing component.
-    const perGbPrice = component("NAT_DATA_GB");
-    if (perGbPrice >= 0) {
-      const dataGb =
-        (resource.attributes.data_processed_gb as number | undefined) ?? DEFAULT_NAT_DATA_GB;
-
-      if (
-        !resource.attributes.data_processed_gb ||
-        (resource.attributes.data_processed_gb as number) <= 0
-      ) {
-        notes.push(
-          `Data processing cost estimated at ${dataGb} GB/month; provide data_processed_gb attribute for accuracy`,
-        );
-      }
-
-      const dataCharge = perGbPrice * dataGb;
-      breakdown.push({
-        description: `NAT Gateway data processing (${dataGb} GB/month)`,
-        unit: "GB",
-        quantity: dataGb,
-        unit_price: perGbPrice,
-        monthly_cost: dataCharge,
-      });
-      totalMonthly += dataCharge;
+    // Data processing component. An explicit zero volume is a real zero.
+    const declaredGb = resource.attributes.data_processed_gb as number | undefined;
+    if (declaredGb !== undefined && !(Number.isFinite(declaredGb) && declaredGb >= 0))
+      throw new Unavailable("Invalid data_processed_gb. Use a number from zero.");
+    const dataGb = declaredGb ?? DEFAULT_NAT_DATA_GB;
+    const dataPrice = await pricingEngine
+      .getProvider(targetProvider)
+      .getUsagePrice("NAT_DATA_GB", targetRegion, dataGb);
+    const perGbPrice = dataPrice.price_per_unit;
+    noteAssumption(notes, dataPrice);
+    if (declaredGb === undefined) {
+      notes.push(
+        `Data processing cost estimated at ${dataGb} GB/month; provide data_processed_gb attribute for accuracy`,
+      );
     }
+
+    const dataCharge = perGbPrice * dataGb;
+    breakdown.push({
+      description: `NAT Gateway data processing (${dataGb} GB/month)`,
+      unit: "GB",
+      quantity: dataGb,
+      unit_price: perGbPrice,
+      monthly_cost: dataCharge,
+    });
+    totalMonthly += dataCharge;
   } else {
     notes.push(`No pricing data found for ${resource.type} in ${targetRegion}`);
   }
@@ -111,6 +112,7 @@ export async function calculateLoadBalancerCost(
 
   if (lbPrice) {
     totalMonthly = lbPrice.price_per_unit * monthlyHours;
+    noteAssumption(notes, lbPrice);
     breakdown.push({
       description: `Load Balancer hourly charge (${monthlyHours}h/month)`,
       unit: "Hrs",

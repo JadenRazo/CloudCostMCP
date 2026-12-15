@@ -23,12 +23,7 @@ import {
   calculateBigQueryCost,
   calculateGcpFunctionCost,
 } from "./paas.js";
-import {
-  calculateAwsDataTransferCost,
-  calculateAzureDataTransferCost,
-  calculateGcpDataTransferCost,
-  DEFAULT_EGRESS_GB,
-} from "./data-transfer.js";
+import { calculateEgressCost, DEFAULT_EGRESS_GB } from "./data-transfer.js";
 
 import { calculateContainerRegistryCost } from "./container-registry.js";
 import { calculateSecretsCost } from "./secrets.js";
@@ -412,16 +407,8 @@ export class CostEngine {
     // Data transfer
     // ------------------------------------------------------------------
 
-    if (type === "aws_data_transfer") {
-      return calculateAwsDataTransferCost(resource, targetRegion);
-    }
-
-    if (type === "azurerm_data_transfer") {
-      return calculateAzureDataTransferCost(resource, targetRegion);
-    }
-
-    if (type === "google_data_transfer") {
-      return calculateGcpDataTransferCost(resource, targetRegion);
+    if (DATA_TRANSFER_TYPES.has(type)) {
+      return calculateEgressCost(resource, targetProvider, targetRegion, this.pricingEngine);
     }
 
     // ------------------------------------------------------------------

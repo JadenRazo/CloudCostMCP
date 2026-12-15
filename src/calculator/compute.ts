@@ -1,5 +1,5 @@
 import type { ParsedResource } from "../types/resources.js";
-import { makeCostEstimate } from "./estimate-factory.js";
+import { makeCostEstimate, noteAssumption } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
@@ -89,20 +89,31 @@ export async function calculateComputeCost(
   const storageType = rootDisk?.volume_type ?? resource.attributes.storage_type;
   const storageSizeGb = rootDisk?.volume_size ?? resource.attributes.storage_size_gb;
 
+  // A disk of unknown size cannot be priced and is not free, so the resource
+  // stays unpriced. A disk of known size and undeclared type is priced as
+  // general purpose storage, and the estimate says so.
   if (
-    (rootDisk || storageType || storageSizeGb) &&
-    (!storageType || !storageSizeGb || storageSizeGb < 0)
+    storageSizeGb === undefined
+      ? Boolean(rootDisk || storageType)
+      : !(Number.isFinite(storageSizeGb) && storageSizeGb > 0)
   )
     throw new Unavailable("Specify root disk type and positive size.");
-  if (storageType && storageSizeGb && storageSizeGb > 0) {
-    const mappedStorageType =
-      mapStorageType(storageType, resource.provider, targetProvider) ?? storageType;
+
+  if (storageSizeGb) {
+    const mappedStorageType = storageType
+      ? (mapStorageType(storageType, resource.provider, targetProvider) ?? storageType)
+      : (mapStorageType("gp3", "aws", targetProvider) ?? "gp3");
+    if (!storageType)
+      notes.push(
+        `Root disk type not declared; priced as ${mappedStorageType} general purpose storage`,
+      );
 
     const storagePrice = await pricingEngine
       .getProvider(targetProvider)
       .getStoragePrice(mappedStorageType, targetRegion, storageSizeGb);
 
     storageMonthlyCost = storagePrice.price_per_unit * storageSizeGb;
+    noteAssumption(notes, storagePrice);
     breakdown.push({
       description: `Root disk ${mappedStorageType} (${storageSizeGb} GB)`,
       unit: "GB-Mo",

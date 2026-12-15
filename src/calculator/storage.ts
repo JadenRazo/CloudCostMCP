@@ -1,5 +1,5 @@
 import type { ParsedResource } from "../types/resources.js";
-import { makeCostEstimate } from "./estimate-factory.js";
+import { makeCostEstimate, noteAssumption } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
@@ -81,6 +81,7 @@ export async function calculateStorageCost(
 
   if (storagePrice) {
     totalMonthly = storagePrice.price_per_unit * sizeGb;
+    noteAssumption(notes, storagePrice);
     breakdown.push({
       description: `${block ? "Block" : "Object"} storage ${resolvedStorageType} (${sizeGb} GB)`,
       unit: "GB-Mo",

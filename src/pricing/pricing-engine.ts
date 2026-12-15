@@ -2,22 +2,80 @@ import type { NormalizedPrice } from "../types/pricing.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CloudCostConfig } from "../types/config.js";
 import type { PricingCache } from "./cache.js";
-import { RateBook, Unavailable, record, units, type Service } from "./policy.js";
-import { LiveRequests } from "./live.js";
+import { RateBook, Unavailable, record, units, type Evidence, type Service } from "./policy.js";
+import { LiveRequests, bandCost } from "./live.js";
+import { logger } from "../logger.js";
 
+const PROVIDERS = ["aws", "azure", "gcp"] as const;
+/**
+ * Services with a live lookup per provider. Everything else, including every
+ * component key not listed here, needs an operator-supplied row.
+ */
+export const LIVE_SERVICES: Record<CloudProvider, readonly Service[]> = {
+  aws: ["compute", "database", "storage", "load-balancer", "nat-gateway", "kubernetes"],
+  // Azure database meters are priced per vCore or per instance depending on the
+  // series, under names that follow no single rule, so they stay local-only.
+  azure: ["compute", "storage", "load-balancer", "nat-gateway", "kubernetes"],
+  gcp: ["compute"],
+};
+/** Usage components with a live lookup on AWS and Azure. */
+export const LIVE_COMPONENTS = ["EGRESS_GB", "NAT_DATA_GB"] as const;
+export type UsageComponent = (typeof LIVE_COMPONENTS)[number];
+
+function liveCapable(provider: CloudProvider, service: Service, sku: string) {
+  return service === "component"
+    ? provider !== "gcp" && (LIVE_COMPONENTS as readonly string[]).includes(sku)
+    : LIVE_SERVICES[provider].includes(service);
+}
+
+/**
+ * One pricing policy for the CLI and the MCP server. Operator rows always win.
+ * Live lookups run only for providers named in CLOUDCOST_LIVE, never when
+ * CLOUDCOST_OFFLINE is set, and for MCP only with CLOUDCOST_MCP_DERIVED=true.
+ */
 export class PricingEngine {
   readonly book = new RateBook();
   private requests = new LiveRequests();
   private model: string;
   private enabled: Set<string>;
+  private channel: "cli" | "mcp";
+  private offline: boolean;
   constructor(_cache: PricingCache, config: CloudCostConfig, channel: "cli" | "mcp" = "mcp") {
     this.model = config.pricing.pricing_model;
+    this.channel = channel;
     const env = process.env;
+    const requested = (env.CLOUDCOST_LIVE ?? "")
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean);
+    const unknown = requested.filter((name) => !(PROVIDERS as readonly string[]).includes(name));
+    // A typo must not silently disable a provider the operator meant to allow.
+    if (unknown.length)
+      logger.warn("Ignoring unknown CLOUDCOST_LIVE entries. Use aws, azure or gcp.", {
+        count: unknown.length,
+      });
+    this.offline = /^(1|true|yes)$/i.test(env.CLOUDCOST_OFFLINE ?? "");
     this.enabled = new Set(
-      /^(1|true|yes)$/i.test(env.CLOUDCOST_OFFLINE ?? "") ||
-      (channel === "mcp" && env.CLOUDCOST_MCP_DERIVED !== "true")
+      this.offline || (channel === "mcp" && env.CLOUDCOST_MCP_DERIVED !== "true")
         ? []
-        : env.CLOUDCOST_LIVE?.split(","),
+        : requested.filter((name) => (PROVIDERS as readonly string[]).includes(name)),
+    );
+  }
+  /** Providers with live lookups allowed in this process. */
+  liveProviders(): string[] {
+    return [...this.enabled].sort();
+  }
+  private remedy(provider: CloudProvider, service: Service, sku: string, live: boolean) {
+    if (!live || !liveCapable(provider, service, sku))
+      return " Live lookup does not cover this rate.";
+    if (service === "compute" && this.model !== "on-demand")
+      return " Live lookup covers on-demand compute only.";
+    if (this.offline) return " Live lookup is off because CLOUDCOST_OFFLINE is set.";
+    return (
+      " Or allow authorized live lookups with CLOUDCOST_LIVE=" +
+      provider +
+      (this.channel === "mcp" ? " and CLOUDCOST_MCP_DERIVED=true" : "") +
+      " after reading docs/PRICING_POLICY.md."
     );
   }
   private async lookup(
@@ -26,7 +84,7 @@ export class PricingEngine {
     resource_type: string,
     region: string,
     variant = "",
-    allowLive = false,
+    options: { live?: boolean; quantity?: number } = {},
   ): Promise<NormalizedPrice> {
     if (
       !resource_type ||
@@ -36,38 +94,48 @@ export class PricingEngine {
       !/^[A-Za-z0-9_.:-]{0,100}$/.test(variant)
     )
       throw new Unavailable("Missing SKU or region. Check parsed resources.");
+    const { live = false, quantity } = options;
+    if (quantity !== undefined && !(Number.isFinite(quantity) && quantity >= 0))
+      throw new Unavailable("Invalid quantity. Check parsed resources.");
     const local = this.book.lookup(provider, region, service, resource_type, variant);
-    let result: { price: number; evidence: import("./policy.js").Evidence } | undefined = local;
-    if (!result) {
+    let price: number;
+    let evidence: Evidence;
+    let note: string | undefined;
+    let tiered = false;
+    if (local) {
+      ({ price, evidence } = local);
+    } else {
       if (
-        !allowLive ||
+        !live ||
         !this.enabled.has(provider) ||
-        service !== "compute" ||
-        this.model !== "on-demand"
+        !liveCapable(provider, service, resource_type) ||
+        (service === "compute" && this.model !== "on-demand")
       )
         throw new Unavailable(
           "Supply " +
-            provider +
-            "/" +
-            region +
-            "/" +
-            service +
-            "/" +
-            resource_type +
-            "/" +
-            variant +
-            " in CLOUDCOST_RATES_FILE. Live compute requires explicit authorization.",
+            [provider, region, service, resource_type, variant].join("/") +
+            " in CLOUDCOST_RATES_FILE." +
+            this.remedy(provider, service, resource_type, live),
         );
-      const live = await this.requests.compute(provider, resource_type, region, variant || "linux");
-      result = {
-        price: live.price,
-        evidence: {
-          source: provider + "-live",
-          as_of: live.as_of,
-          retrieved_at: new Date().toISOString(),
-        },
+      const quote = await this.requests.quote({
+        provider,
+        service,
+        sku: resource_type,
+        region,
+        variant,
+        quantity,
+      });
+      // A tiered schedule becomes the average unit price for this quantity, so
+      // quantity times unit price is the exact tiered cost.
+      price = quantity ? bandCost(quote.bands, quantity) / quantity : quote.price;
+      tiered = quote.bands.length > 1;
+      note = quote.note;
+      evidence = {
+        source: provider + "-live",
+        as_of: quote.as_of,
+        retrieved_at: new Date().toISOString(),
       };
-      record(result.evidence);
+      record(evidence);
     }
     return {
       provider,
@@ -75,12 +143,14 @@ export class PricingEngine {
       resource_type,
       region,
       unit: units[service],
-      price_per_unit: result.price,
+      price_per_unit: price,
       currency: "USD",
-      effective_date: result.evidence.as_of ?? undefined,
+      effective_date: evidence.as_of ?? undefined,
       attributes: {
-        pricing_source: result.evidence.source,
-        retrieved_at: result.evidence.retrieved_at,
+        pricing_source: evidence.source,
+        retrieved_at: evidence.retrieved_at,
+        ...(note ? { assumption: note } : {}),
+        ...(tiered ? { tiered: "true" } : {}),
       },
     };
   }
@@ -95,20 +165,25 @@ export class PricingEngine {
               ? ""
               : platform
             : platform + ":" + this.model;
-        return this.lookup(provider, "compute", sku, region, variant, true);
+        return this.lookup(provider, "compute", sku, region, variant, { live: true });
       },
       getDatabasePrice: (sku: string, region: string, engine = "MySQL") =>
-        this.lookup(provider, "database", sku, region, engine),
-      getStoragePrice: (sku: string, region: string, _size?: number) =>
-        this.lookup(provider, "storage", sku, region),
+        this.lookup(provider, "database", sku, region, engine, { live: true }),
+      /** Pass the size so tiered and size-stepped storage is priced correctly. */
+      getStoragePrice: (sku: string, region: string, sizeGb?: number) =>
+        this.lookup(provider, "storage", sku, region, "", { live: true, quantity: sizeGb }),
       getLoadBalancerPrice: (sku: string, region: string) =>
-        this.lookup(provider, "load-balancer", sku, region),
-      getNatGatewayPrice: (region: string) => this.lookup(provider, "nat-gateway", "nat", region),
+        this.lookup(provider, "load-balancer", sku, region, "", { live: true }),
+      getNatGatewayPrice: (region: string) =>
+        this.lookup(provider, "nat-gateway", "nat", region, "", { live: true }),
       getKubernetesPrice: (region: string, mode = "standard") =>
-        this.lookup(provider, "kubernetes", mode, region),
+        this.lookup(provider, "kubernetes", mode, region, "", { live: true }),
+      /** Per-GB usage rate for a quantity. An operator component row wins. */
+      getUsagePrice: (key: UsageComponent, region: string, quantityGb: number) =>
+        this.lookup(provider, "component", key, region, "", { live: true, quantity: quantityGb }),
     };
   }
-  // A direct MCP rate lookup may return only operator-supplied values.
+  // A direct rate lookup may return only operator-supplied values.
   async getPrice(provider: CloudProvider, service: string, sku: string, region: string) {
     if (!Object.hasOwn(units, service) || service === "component") return null;
     try {

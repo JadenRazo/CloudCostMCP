@@ -1,9 +1,10 @@
 import type { ParsedResource } from "../types/resources.js";
-import { makeCostEstimate } from "./estimate-factory.js";
+import { makeCostEstimate, noteAssumption } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { mapInstance } from "../mapping/instance-mapper.js";
+import { mapStorageType } from "../mapping/storage-mapper.js";
 import { logger } from "../logger.js";
 
 // AWS RDS instance classes use the "db." prefix. For spec-based mapping to
@@ -104,6 +105,7 @@ export async function calculateDatabaseCost(
 
   if (dbPrice) {
     instanceMonthlyCost = dbPrice.price_per_unit * monthlyHours;
+    noteAssumption(notes, dbPrice);
 
     // For GCP, apply the HA multiplier from the pricing data when multi-AZ.
     let haMultiplier = 1;
@@ -139,8 +141,15 @@ export async function calculateDatabaseCost(
   // Storage cost.
   let storageMonthlyCost = 0;
   if (allocatedStorageGb > 0) {
-    // Use gp3 as the default EBS-style storage type for DB storage pricing.
-    const storageType = resource.attributes.storage_type ?? "gp3";
+    // DB storage is priced at the target provider's block storage rate. With no
+    // declared type, assume general purpose SSD (gp3 or its mapped equivalent).
+    const declaredType = resource.attributes.storage_type;
+    const storageType = declaredType
+      ? (mapStorageType(declaredType, resource.provider, targetProvider) ?? declaredType)
+      : (mapStorageType("gp3", "aws", targetProvider) ?? "gp3");
+    notes.push(
+      `DB storage priced at the ${storageType} block storage rate; database-specific storage rates are not modeled`,
+    );
 
     const storagePrice = await pricingEngine
       .getProvider(targetProvider)
@@ -148,6 +157,7 @@ export async function calculateDatabaseCost(
 
     if (storagePrice) {
       storageMonthlyCost = storagePrice.price_per_unit * allocatedStorageGb;
+      noteAssumption(notes, storagePrice);
       breakdown.push({
         description: `DB storage ${storageType} (${allocatedStorageGb} GB)`,
         unit: "GB-Mo",
