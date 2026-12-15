@@ -33,13 +33,16 @@ jobs:
           # Fetch enough history so the action can diff against the base branch
           fetch-depth: 0
 
+      # Write synthetic or explicitly licensed rates to this path in an earlier
+      # step. The run stays offline unless you set the live input after reading
+      # docs/PRICING_POLICY.md. The action stops if its pinned release is not on
+      # the npm registry; it never installs a different one.
       - name: Run CloudCost estimate
         uses: ./.github/actions/cost-estimate
-        # Provide synthetic or explicitly licensed data on the runner before this step.
-        env:
-          CLOUDCOST_RATES_FILE: ${{ runner.temp }}/approved.rates.json
-          CLOUDCOST_OFFLINE: "true"
         with:
+          rates_file: ${{ runner.temp }}/approved.rates.json
+          # live: "aws,azure"
+          # allow_partial: "true"
           post_comment: "false"
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # Optionally pin a specific directory instead of auto-detecting:
