@@ -279,9 +279,9 @@ function parseMemoryLimitGiB(raw: string | undefined): number {
     const n = parseFloat(raw.slice(0, -1));
     return isNaN(n) ? DEFAULT_CLOUD_RUN_MEMORY_GIB : n / 1024;
   }
-  // Assume raw bytes if no suffix
+  // No suffix means bytes.
   const n = parseFloat(raw);
-  return isNaN(n) ? DEFAULT_CLOUD_RUN_MEMORY_GIB : n / 1024 / 1024;
+  return isNaN(n) ? DEFAULT_CLOUD_RUN_MEMORY_GIB : n / 1024 ** 3;
 }
 
 /**
