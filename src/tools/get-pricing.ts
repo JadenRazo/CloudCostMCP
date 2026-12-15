@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
-import { getFallbackMetadata } from "../data/loader.js";
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -87,18 +86,11 @@ export async function getPricing(
     }
   }
 
-  // Expose bundled fallback freshness so downstream callers can judge
-  // whether the returned price is stale. Present only when the provider's
-  // data/<provider>-pricing/metadata.json file exists.
-  const meta = getFallbackMetadata(provider);
-  const fallback_metadata = meta
-    ? {
-        last_updated: meta.last_updated,
-        source: meta.source,
-        sku_count: meta.sku_count,
-        refresh_script_version: meta.refresh_script_version,
-      }
-    : undefined;
-
-  return fallback_metadata ? { price, fallback_metadata } : { price };
+  return price
+    ? { price, coverage: { complete: true } }
+    : {
+        price: null,
+        coverage: { complete: false },
+        warning: "Direct rates are local only. Supply an authorized match in CLOUDCOST_RATES_FILE.",
+      };
 }

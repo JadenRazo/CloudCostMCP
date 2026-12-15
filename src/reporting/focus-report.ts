@@ -1,3 +1,4 @@
+import { getPricingMetadata } from "../data/loader.js";
 import type { ProviderComparison } from "../types/pricing.js";
 import type { ParsedResource } from "../types/resources.js";
 import { csvEscape } from "./csv-escape.js";
@@ -292,7 +293,8 @@ export function generateFocusReport(
   const lines: string[] = [];
 
   // Column header row.
-  lines.push(FOCUS_HEADERS.join(","));
+  const extended = comparison.comparisons.some((b) => !!b.coverage);
+  lines.push(FOCUS_HEADERS.join(",") + (extended ? ",x_Coverage,x_Source,x_AsOf,x_Freshness" : ""));
 
   const periodStart = billingPeriodStart();
   const periodEnd = billingPeriodEnd();
@@ -320,19 +322,10 @@ export function generateFocusReport(
 
     for (const resource of resources) {
       const estimate = providerEstimates?.get(resource.id);
-      const monthlyCost = estimate?.monthly_cost ?? 0;
-
-      // Derive unit price from the first breakdown line item when available;
-      // fall back to computing it from monthly cost and quantity.
+      const monthlyCost = estimate?.monthly_cost.toFixed(4) ?? "";
       const pricingQuantity = derivePricingQuantity(resource);
-      const firstLineItem = estimate?.breakdown?.[0];
-      const listUnitPrice =
-        firstLineItem?.unit_price != null
-          ? firstLineItem.unit_price
-          : pricingQuantity > 0
-            ? monthlyCost / pricingQuantity
-            : 0;
-
+      const listUnitPrice = estimate?.breakdown?.[0]?.unit_price;
+      const meta = getPricingMetadata(breakdown);
       const row = [
         "estimated", // BillingAccountId
         periodStart, // BillingPeriodStart
@@ -344,13 +337,23 @@ export function generateFocusReport(
         resource.id, // ResourceId
         resource.name, // ResourceName
         resource.type, // ResourceType
-        resource.region, // Region
+        breakdown.region, // Region
         derivePricingUnit(resource.type), // PricingUnit
         pricingQuantity, // PricingQuantity
-        monthlyCost.toFixed(4), // EffectiveCost
-        monthlyCost.toFixed(4), // ListCost
-        listUnitPrice.toFixed(6), // ListUnitPrice
-        "USD", // Currency
+        monthlyCost, // EffectiveCost
+        monthlyCost, // ListCost
+        listUnitPrice?.toFixed(6) ?? "", // ListUnitPrice
+        breakdown.currency,
+        ...(extended
+          ? [
+              breakdown.coverage?.complete
+                ? "complete"
+                : "incomplete - check local rates and parser warnings",
+              meta.source,
+              meta.as_of ?? "unknown",
+              meta.staleness,
+            ]
+          : []),
       ];
 
       lines.push(buildRow(row));

@@ -17,9 +17,37 @@ inputs:
     description: "Currency for cost output (USD, EUR, GBP, JPY, CAD, AUD, INR, BRL)"
     required: false
     default: "USD"
+  version:
+    description: "Exact published @jadenrazo/cloudcost-mcp version to install. The action fails if it is not on the registry; it never substitutes another release."
+    required: false
+    default: "2.0.0"
+  rates_file:
+    description: "Path on the runner to an authorized CLOUDCOST_RATES_FILE (see docs/PRICING_MIGRATION.md). Falls back to the CLOUDCOST_RATES_FILE environment variable."
+    required: false
+    default: ""
+  live:
+    description: "Comma-separated providers allowed to make live price requests (aws, azure, gcp). Empty keeps the run offline. Read docs/PRICING_POLICY.md first."
+    required: false
+    default: ""
+  allow_partial:
+    description: "When true, a report with incomplete rate coverage does not fail the step. The report still says INCOMPLETE and has no totals or ranking."
+    required: false
+    default: "false"
+  post_comment:
+    description: "Post only when the report and its rate-derived figures are cleared for disclosure to everyone who can read the pull request"
+    required: false
+    default: "false"
   github_token:
     description: "GitHub token used to post the cost estimate as a PR comment"
     required: true
+
+outputs:
+  report_file:
+    description: "Path on the runner to the generated report"
+    value: ${{ steps.cost-estimate.outputs.report_file }}
+  coverage:
+    description: "complete or partial"
+    value: ${{ steps.cost-estimate.outputs.coverage }}
 
 runs:
   using: "composite"
@@ -29,16 +57,39 @@ runs:
       with:
         node-version: "24.15.0"
 
+    # Pinned to an exact version so the action does not silently pick up a
+    # new (potentially breaking or compromised) release on every run.
+    #
+    # Bump the default deliberately with each release. It sat on 1.0.1 while
+    # the repo shipped 1.2.1, so the action was estimating costs with a build
+    # four months and two releases behind - including one that could not start
+    # at all (the duplicate-shebang bug fixed in 1.2.1).
+    #
+    # The default can name a release that is not published yet. This step
+    # then stops the run with the reason. It must never fall back to "latest"
+    # or a range: 1.x and 2.x price differently and a silent substitute would
+    # post numbers from the wrong pricing policy.
+    - name: Verify the pinned release exists
+      shell: bash
+      env:
+        CLOUDCOST_VERSION: ${{ inputs.version }}
+      run: |
+        if ! [[ "$CLOUDCOST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "Error: version must be an exact version such as 2.0.0. Ranges and tags are refused." >&2
+          exit 1
+        fi
+        PUBLISHED=$(npm view "@jadenrazo/cloudcost-mcp@$CLOUDCOST_VERSION" version 2>/dev/null || true)
+        if [ "$PUBLISHED" != "$CLOUDCOST_VERSION" ]; then
+          echo "Error: @jadenrazo/cloudcost-mcp@$CLOUDCOST_VERSION is not published on the npm registry." >&2
+          echo "No other release is substituted. Set the version input to a published release you have reviewed, or wait for this one." >&2
+          exit 1
+        fi
+
     - name: Install cloudcost-mcp
       shell: bash
-      # Pinned to an exact version so the action does not silently pick up a
-      # new (potentially breaking or compromised) release on every run.
-      #
-      # Bump this deliberately with each release. It sat on 1.0.1 while the repo
-      # shipped 1.2.1, so the action was estimating costs with a build four
-      # months and two releases behind - including one that could not start at
-      # all (the duplicate-shebang bug fixed in 1.2.1).
-      run: npm install -g @jadenrazo/cloudcost-mcp@1.2.3
+      env:
+        CLOUDCOST_VERSION: ${{ inputs.version }}
+      run: npm install -g "@jadenrazo/cloudcost-mcp@$CLOUDCOST_VERSION"
 
     # All ${{ inputs.* }} and other attacker-influenceable values are passed
     # to bash via env: vars and referenced as "$VAR" — never interpolated
@@ -50,7 +101,24 @@ runs:
         FORMAT: ${{ inputs.format }}
         CURRENCY: ${{ inputs.currency }}
         PROVIDERS: ${{ inputs.providers }}
+        LIVE: ${{ inputs.live }}
+        ALLOW_PARTIAL: ${{ inputs.allow_partial }}
       run: |
+        case "$ALLOW_PARTIAL" in
+          true|false) ;;
+          *) echo "Error: allow_partial must be true or false" >&2; exit 1 ;;
+        esac
+
+        # Whitelist: live providers. Empty means offline.
+        IFS=',' read -ra _LIVE <<< "$LIVE"
+        for _P in "${_LIVE[@]}"; do
+          _P="${_P// /}"
+          case "$_P" in
+            aws|azure|gcp) ;;
+            *) echo "Error: invalid live provider '$_P'. Allowed: aws, azure, gcp" >&2; exit 1 ;;
+          esac
+        done
+
         # Whitelist: format
         case "$FORMAT" in
           markdown|json|csv|focus) ;;
@@ -112,26 +180,65 @@ runs:
         FORMAT: ${{ inputs.format }}
         PROVIDERS: ${{ inputs.providers }}
         CURRENCY: ${{ inputs.currency }}
+        RATES_FILE: ${{ inputs.rates_file }}
+        LIVE: ${{ inputs.live }}
+        ALLOW_PARTIAL: ${{ inputs.allow_partial }}
       run: |
-        # Unique per-run temp file under the runner's private temp dir —
+        # Prices come from an operator file, from live lookups the caller
+        # allowed, or both. With neither there is nothing to estimate from, and
+        # saying so beats a report of missing rates.
+        if [ -n "$RATES_FILE" ]; then
+          export CLOUDCOST_RATES_FILE="$RATES_FILE"
+        fi
+        if [ -n "${CLOUDCOST_RATES_FILE:-}" ] && [ ! -f "$CLOUDCOST_RATES_FILE" ]; then
+          echo "Error: rates file not found on the runner: $CLOUDCOST_RATES_FILE" >&2
+          exit 1
+        fi
+        if [ -z "$LIVE" ]; then
+          export CLOUDCOST_OFFLINE="true"
+          unset CLOUDCOST_LIVE
+          if [ -z "${CLOUDCOST_RATES_FILE:-}" ]; then
+            echo "Error: no price source. Set rates_file to authorized rates, or set live after reading docs/PRICING_POLICY.md." >&2
+            exit 1
+          fi
+        else
+          unset CLOUDCOST_OFFLINE
+          export CLOUDCOST_LIVE="$LIVE"
+        fi
+
+        # Unique per-run temp files under the runner's private temp dir —
         # avoids clobbering/symlink games on a fixed world-writable /tmp path.
         REPORT_FILE=$(mktemp "$RUNNER_TEMP/cloudcost-report-XXXXXX.txt")
+        LOG_FILE=$(mktemp "$RUNNER_TEMP/cloudcost-log-XXXXXX.txt")
 
-        # A CLI failure must fail this step loudly instead of posting an
-        # empty or error-laden report as if it were a real estimate.
-        if ! cloudcost compare "$TF_DIR" \
+        # Exit 0 is a complete report, 2 a partial one with known subtotals and
+        # no totals or ranking, anything else a failure. Logs stay out of the
+        # report so a posted comment holds only the report.
+        set +e
+        cloudcost compare "$TF_DIR" \
           --format "$FORMAT" \
           --providers "$PROVIDERS" \
-          --currency "$CURRENCY" > "$REPORT_FILE" 2>&1; then
-          echo "Error: 'cloudcost compare' failed. Output:" >&2
-          cat "$REPORT_FILE" >&2
+          --currency "$CURRENCY" > "$REPORT_FILE" 2> "$LOG_FILE"
+        STATUS=$?
+        set -e
+
+        if [ "$STATUS" = "2" ] && [ "$ALLOW_PARTIAL" = "true" ]; then
+          echo "::warning::Rate coverage is incomplete. The report has known subtotals only."
+        elif [ "$STATUS" != "0" ]; then
+          if [ "$STATUS" = "2" ]; then
+            echo "Error: rate coverage is incomplete, so there is no total to report. Add the missing rates or set allow_partial." >&2
+          else
+            echo "Error: 'cloudcost compare' failed with status $STATUS." >&2
+          fi
+          cat "$LOG_FILE" >&2
           exit 1
         fi
 
         echo "report_file=$REPORT_FILE" >> "$GITHUB_OUTPUT"
+        echo "coverage=$([ "$STATUS" = "0" ] && echo complete || echo partial)" >> "$GITHUB_OUTPUT"
 
     - name: Post PR comment
-      if: steps.detect-dir.outputs.has_tf == 'true' && github.event_name == 'pull_request'
+      if: steps.detect-dir.outputs.has_tf == 'true' && github.event_name == 'pull_request' && inputs.post_comment == 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github_token }}

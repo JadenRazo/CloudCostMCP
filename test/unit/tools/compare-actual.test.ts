@@ -148,45 +148,18 @@ describe("compareActual", () => {
   // Empty state
   // -------------------------------------------------------------------------
 
-  it("handles empty state gracefully", async () => {
-    const result = await compareActual(
-      {
-        state_json: makeStateJson([]),
-        provider: "aws",
-        region: "us-east-1",
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    );
-
-    expect(result.actual_costs.resource_count).toBe(0);
-    expect(result.actual_costs.total_monthly).toBe(0);
-    expect(result.actual_costs.by_resource).toHaveLength(0);
-  });
-
-  // -------------------------------------------------------------------------
-  // Invalid state JSON
-  // -------------------------------------------------------------------------
-
-  it("handles invalid state JSON with warnings", async () => {
-    const result = await compareActual(
-      {
-        state_json: "not valid json",
-        provider: "aws",
-        region: "us-east-1",
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    );
-
-    expect(result.actual_costs.resource_count).toBe(0);
-    expect(result.warnings.some((w) => w.includes("Invalid state JSON"))).toBe(true);
-  });
-
-  // -------------------------------------------------------------------------
-  // Result structure
-  // -------------------------------------------------------------------------
-
+  it.each([makeStateJson([]), "not valid json"])(
+    "rejects unverifiable state",
+    async (state_json) => {
+      await expect(
+        compareActual(
+          { state_json, provider: "aws", region: "us-east-1" },
+          pricingEngine,
+          DEFAULT_CONFIG,
+        ),
+      ).rejects.toThrow(/incomplete coverage/i);
+    },
+  );
   it("each by_resource entry has required fields", async () => {
     const result = await compareActual(
       {

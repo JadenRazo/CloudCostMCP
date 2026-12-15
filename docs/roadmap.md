@@ -1,3 +1,5 @@
+> Historical 1.x documentation. Pricing, caching, automation and release instructions below are obsolete. See [migration](PRICING_MIGRATION.md) and [pricing policy](PRICING_POLICY.md) before use.
+
 # Roadmap
 
 Tracks planned work beyond v1.0.x. Grouped by "in flight" (v1.3), "backlog" (not yet scheduled), and "not planned" (explicitly rejected, included so users don't have to ask).

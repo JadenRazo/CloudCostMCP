@@ -1,6 +1,6 @@
 {
   "name": "@jadenrazo/cloudcost-mcp",
-  "version": "1.2.3",
+  "version": "2.0.0",
   "description": "MCP server for multi-cloud cost analysis of Terraform, CloudFormation, Pulumi, and Bicep/ARM codebases",
   "type": "module",
   "license": "MIT",
@@ -35,13 +35,25 @@
     "node": ">=20.20.2"
   },
   "files": [
-    "dist",
-    "!dist/**/*.map",
-    "data",
+    "dist/*.js",
+    "dist/*.d.ts",
     "README.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "VERSIONING.md",
-    "CHANGELOG.md"
+    "docs/PRICING_POLICY.md",
+    "docs/PRICING_MIGRATION.md",
+    "docs/README.md",
+    "data/gcp/LICENSE",
+    "data/gcp/machines.json",
+    "data/gcp/mapping.csv",
+    "data/instance-map.json",
+    "data/instance-types/aws-instances.json",
+    "data/instance-types/azure-vm-sizes.json",
+    "data/instance-types/gcp-machine-types.json",
+    "data/region-mappings.json",
+    "data/resource-equivalents.json",
+    "data/storage-map.json"
   ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -64,14 +76,13 @@
     "check": "npm run typecheck && eslint src test && npm run format:check",
     "test:coverage": "vitest run --coverage",
     "audit": "npm audit --audit-level=high",
-    "refresh-pricing": "tsx scripts/refresh-pricing.ts",
     "clean": "rm -rf dist",
-    "prepare": "npm run build"
+    "prepare": "npm run build",
+    "verify:package": "node scripts/verify-package.mjs"
   },
   "dependencies": {
     "@cdktf/hcl2json": "^0.21.0",
     "@modelcontextprotocol/sdk": "^1.31.0",
-    "better-sqlite3": "^12.10.0",
     "yaml": "^2.9.0",
     "zod": "^4.6.6"
   },
@@ -98,7 +109,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.12.4",
     "@vitest/coverage-v8": "^4.1.11",
     "eslint": "^10.4.0",

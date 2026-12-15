@@ -1,3 +1,4 @@
+import { getPricingMetadata } from "../data/loader.js";
 import type { ProviderComparison } from "../types/pricing.js";
 import type { ParsedResource } from "../types/resources.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -26,9 +27,36 @@ export function generateCsvReport(
 
   // Comment header: not part of the CSV data but provides context to readers.
   lines.push(
-    "# Prices are estimates based on on-demand pricing. See assumptions in JSON/Markdown reports.",
+    "# Prices are estimates based on configured pricing. See assumptions in JSON/Markdown reports.",
   );
 
+  const complete = comparison.comparisons.every((b) => b.coverage?.complete !== false);
+  for (const b of comparison.comparisons) {
+    if (!b.coverage) continue;
+    const meta = getPricingMetadata(b);
+    lines.push(
+      "# " +
+        b.provider +
+        " " +
+        b.currency +
+        " " +
+        (b.coverage.complete
+          ? "complete"
+          : "INCOMPLETE - supply missing rates and check parser warnings") +
+        " " +
+        b.coverage.priced +
+        "/" +
+        b.coverage.requested +
+        " " +
+        meta.source +
+        " as of " +
+        (meta.as_of ?? "unknown") +
+        (meta.retrieved_at ? " retrieved " + meta.retrieved_at : "") +
+        " (" +
+        meta.staleness +
+        ")",
+    );
+  }
   // Column header row — append tag_group column when tag grouping is active.
   const headerRow = tagKey
     ? "Resource,Type,AWS Monthly,Azure Monthly,GCP Monthly,Cheapest,Tag Group"
@@ -51,16 +79,16 @@ export function generateCsvReport(
     for (const provider of PROVIDERS) {
       const providerMap = costByProviderAndResource.get(provider);
       if (providerMap) {
-        costs[provider] = providerMap.get(resource.id) ?? 0;
+        costs[provider] = providerMap.get(resource.id);
       }
     }
 
-    // Find the cheapest provider that has a non-zero cost.
+    // Find the cheapest provider that has a known cost.
     let cheapest = "N/A";
     let lowestCost = Infinity;
     for (const provider of PROVIDERS) {
-      const cost = costs[provider] ?? 0;
-      if (cost > 0 && cost < lowestCost) {
+      const cost = costs[provider];
+      if (complete && cost !== undefined && cost < lowestCost) {
         lowestCost = cost;
         cheapest = provider.toUpperCase();
       }
@@ -69,9 +97,9 @@ export function generateCsvReport(
     const row = [
       csvEscape(resource.name),
       csvEscape(resource.type),
-      csvEscape((costs.aws ?? 0).toFixed(2)),
-      csvEscape((costs.azure ?? 0).toFixed(2)),
-      csvEscape((costs.gcp ?? 0).toFixed(2)),
+      csvEscape(costs.aws?.toFixed(2) ?? "N/A"),
+      csvEscape(costs.azure?.toFixed(2) ?? "N/A"),
+      csvEscape(costs.gcp?.toFixed(2) ?? "N/A"),
       csvEscape(cheapest),
     ];
 

@@ -1,9 +1,10 @@
 import type { ParsedResource } from "../types/resources.js";
-import { makeCostEstimate } from "./estimate-factory.js";
+import { makeCostEstimate, noteAssumption } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { mapInstance } from "../mapping/instance-mapper.js";
+import { mapStorageType } from "../mapping/storage-mapper.js";
 import { logger } from "../logger.js";
 
 // AWS RDS instance classes use the "db." prefix. For spec-based mapping to
@@ -100,22 +101,11 @@ export async function calculateDatabaseCost(
     .getDatabasePrice(effectiveInstance, targetRegion, engine);
 
   let instanceMonthlyCost = 0;
-  let pricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const pricingSource = "local" as const;
 
   if (dbPrice) {
-    const rawSource = dbPrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      pricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      pricingSource = "fallback";
-      notes.push(
-        `Pricing for ${effectiveInstance} uses bundled fallback data (live API unavailable)`,
-      );
-    } else {
-      pricingSource = "live";
-    }
-
     instanceMonthlyCost = dbPrice.price_per_unit * monthlyHours;
+    noteAssumption(notes, dbPrice);
 
     // For GCP, apply the HA multiplier from the pricing data when multi-AZ.
     let haMultiplier = 1;
@@ -131,7 +121,9 @@ export async function calculateDatabaseCost(
 
     const adjustedCost = instanceMonthlyCost * haMultiplier;
     breakdown.push({
-      description: `${effectiveInstance} DB instance (${monthlyHours}h/month)${isMultiAz ? " x" + haMultiplier + " (Multi-AZ)" : ""}`,
+      description: `${effectiveInstance} DB instance (${monthlyHours}h/month)${
+        isMultiAz ? " x" + haMultiplier + " (Multi-AZ)" : ""
+      }`,
       unit: "Hrs",
       quantity: monthlyHours * haMultiplier,
       unit_price: dbPrice.price_per_unit,
@@ -149,15 +141,24 @@ export async function calculateDatabaseCost(
   // Storage cost.
   let storageMonthlyCost = 0;
   if (allocatedStorageGb > 0) {
-    // Use gp3 as the default EBS-style storage type for DB storage pricing.
-    const storageType = resource.attributes.storage_type ?? "gp3";
-
+    // An operator row for DB storage is the plain storage row for the type. A
+    // live lookup asks for the database storage rate. With no declared type,
+    // assume general purpose SSD (gp3 or its mapped equivalent).
+    const declaredType = resource.attributes.storage_type;
+    const storageType = declaredType
+      ? (mapStorageType(declaredType, resource.provider, targetProvider) ?? declaredType)
+      : (mapStorageType("gp3", "aws", targetProvider) ?? "gp3");
     const storagePrice = await pricingEngine
       .getProvider(targetProvider)
-      .getStoragePrice(storageType, targetRegion, allocatedStorageGb);
+      .getStoragePrice(storageType, targetRegion, allocatedStorageGb, { database: engine });
 
     if (storagePrice) {
+      if (storagePrice.attributes?.pricing_source === "local")
+        notes.push(
+          `DB storage priced at the ${storageType} block storage rate; database-specific storage rates are not modeled`,
+        );
       storageMonthlyCost = storagePrice.price_per_unit * allocatedStorageGb;
+      noteAssumption(notes, storagePrice);
       breakdown.push({
         description: `DB storage ${storageType} (${allocatedStorageGb} GB)`,
         unit: "GB-Mo",

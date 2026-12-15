@@ -1,5 +1,5 @@
 import type { ParsedResource, CloudProvider } from "../types/resources.js";
-import { makeCostEstimate } from "./estimate-factory.js";
+import { priced, reason, Unavailable } from "../pricing/policy.js";
 import type { CostEstimate, CostBreakdown } from "../types/pricing.js";
 import type { CloudCostConfig } from "../types/config.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
@@ -23,13 +23,8 @@ import {
   calculateBigQueryCost,
   calculateGcpFunctionCost,
 } from "./paas.js";
-import {
-  calculateAwsDataTransferCost,
-  calculateAzureDataTransferCost,
-  calculateGcpDataTransferCost,
-  DEFAULT_EGRESS_GB,
-} from "./data-transfer.js";
-import { getPricingMetadata } from "../data/loader.js";
+import { calculateEgressCost, DEFAULT_EGRESS_GB } from "./data-transfer.js";
+
 import { calculateContainerRegistryCost } from "./container-registry.js";
 import { calculateSecretsCost } from "./secrets.js";
 import { calculateDnsCost } from "./dns.js";
@@ -43,6 +38,7 @@ import {
   calculatePubSubSubscriptionCost,
 } from "./messaging.js";
 import { calculateMlAiCost } from "./ml-ai.js";
+import { sanitizeForMessage } from "../util/sanitize.js";
 import { logger } from "../logger.js";
 
 // ---------------------------------------------------------------------------
@@ -268,6 +264,18 @@ export class CostEngine {
     targetProvider: CloudProvider,
     targetRegion: string,
   ): Promise<CostEstimate> {
+    return priced(this.pricingEngine.book, targetProvider, targetRegion, () =>
+      this.dispatch(resource, targetProvider, targetRegion),
+    );
+  }
+
+  private async dispatch(
+    resource: ParsedResource,
+    targetProvider: CloudProvider,
+    targetRegion: string,
+  ): Promise<CostEstimate> {
+    if (!Number.isFinite(this.monthlyHours) || this.monthlyHours <= 0)
+      throw new Unavailable("Set positive monthly hours.");
     const type = resource.type;
 
     logger.debug("CostEngine.calculateCost", {
@@ -284,7 +292,6 @@ export class CostEngine {
         targetRegion,
         this.pricingEngine,
         this.monthlyHours,
-        this.config.pricing,
       );
     }
 
@@ -400,16 +407,8 @@ export class CostEngine {
     // Data transfer
     // ------------------------------------------------------------------
 
-    if (type === "aws_data_transfer") {
-      return calculateAwsDataTransferCost(resource, targetRegion);
-    }
-
-    if (type === "azurerm_data_transfer") {
-      return calculateAzureDataTransferCost(resource, targetRegion);
-    }
-
-    if (type === "google_data_transfer") {
-      return calculateGcpDataTransferCost(resource, targetRegion);
+    if (DATA_TRANSFER_TYPES.has(type)) {
+      return calculateEgressCost(resource, targetProvider, targetRegion, this.pricingEngine);
     }
 
     // ------------------------------------------------------------------
@@ -472,25 +471,13 @@ export class CostEngine {
       return calculatePubSubSubscriptionCost(resource, targetProvider, targetRegion);
     }
 
-    // Unsupported resource type – return a zero-cost estimate so callers can
-    // still include it in the breakdown without crashing.
-    logger.warn("CostEngine: unsupported resource type", { type, targetProvider });
-    return makeCostEstimate({
-      resource,
-      provider: targetProvider,
-      region: targetRegion,
-      monthlyCost: 0,
-      breakdown: [],
-      confidence: "low",
-      notes: [`Resource type "${type}" is not yet supported by the cost engine`],
-      pricingSource: "fallback",
-    });
+    throw new Unavailable("Unsupported resource type. Review inventory before estimating.");
   }
 
   /**
    * Calculates costs for all resources and aggregates them into a CostBreakdown.
    *
-   * Resources that fail to produce a cost estimate are logged and skipped rather
+   * Failed resources remain visible in coverage and prevent a complete verdict rather
    * than letting a single failure abort the entire calculation.
    *
    * When include_data_transfer is enabled (the default), a synthetic data
@@ -503,68 +490,43 @@ export class CostEngine {
     resources: ParsedResource[],
     targetProvider: CloudProvider,
     targetRegion: string,
+    parseWarnings: string[] = [],
   ): Promise<CostBreakdown> {
     const estimates: CostEstimate[] = [];
     const byService: Record<string, number> = {};
     const warnings: string[] = [];
 
-    // Fan out all resource cost calculations concurrently. Promise.allSettled()
-    // ensures a single pricing fetch failure never aborts the entire breakdown —
-    // rejected promises are logged and silently dropped.
-    const resourceResults = await Promise.allSettled(
-      resources.map((resource) =>
-        this.calculateCost(resource, targetProvider, targetRegion).then((estimate) => ({
-          resource,
-          estimate,
-        })),
-      ),
-    );
-
-    for (const result of resourceResults) {
-      if (result.status === "rejected") {
-        logger.error("CostEngine: failed to calculate cost for resource", {
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
-        });
-        continue;
+    const missing: { resource_id: string; reason: string }[] = [];
+    const collect = async (items: ParsedResource[]) => {
+      const results = await Promise.allSettled(
+        items.map((resource) => this.calculateCost(resource, targetProvider, targetRegion)),
+      );
+      for (const [index, result] of results.entries()) {
+        const resource = items[index];
+        if (result.status === "rejected") {
+          missing.push({
+            resource_id: sanitizeForMessage(resource.id, 256),
+            reason: sanitizeForMessage(reason(result.reason), 512),
+          });
+          continue;
+        }
+        const estimate = result.value;
+        estimates.push(estimate);
+        const svc = serviceLabel(resource.type);
+        byService[svc] = (byService[svc] ?? 0) + estimate.monthly_cost;
       }
-
-      const { resource, estimate } = result.value;
-      estimates.push(estimate);
-
-      const svc = serviceLabel(resource.type);
-      byService[svc] = (byService[svc] ?? 0) + estimate.monthly_cost;
-
-      // Surface warnings for non-live pricing and missing data.
-      //
-      // "bundled" used to be missing from this condition, and it is the source
-      // every GCP estimate carries: the live GCP path returns null on a 403 and
-      // GcpProvider silently serves the shipped data instead. So a GCP number
-      // priced from a four-month-old file arrived with an empty `warnings`
-      // array, while README's "the response includes a warnings entry" said
-      // otherwise. AWS and Azure degradation was visible; GCP's was structurally
-      // invisible. Both non-live sources belong here.
-      if (estimate.pricing_source === "fallback" || estimate.pricing_source === "bundled") {
-        const meta = getPricingMetadata(estimate.provider);
-        const vintage =
-          meta.as_of !== null
-            ? ` (as of ${meta.as_of}${meta.age_days !== null ? `, ${meta.age_days} days old` : ""}; ${meta.staleness})`
-            : ` (vintage unknown, treated as stale)`;
-        warnings.push(
-          `${estimate.resource_name} (${estimate.resource_type}): priced from ${estimate.pricing_source} data, not live pricing${vintage}`,
-        );
-      }
-      if (estimate.monthly_cost === 0 && estimate.confidence === "low") {
-        warnings.push(
-          `No pricing data found for ${estimate.resource_type} in ${targetRegion} — cost reported as $0`,
-        );
-      }
-    }
+    };
+    await collect(resources);
 
     // Append data transfer line items when enabled and at least one real
     // resource was successfully costed. One synthetic resource is created per
     // unique provider+region combination so the breakdown always surfaces an
     // egress cost estimate alongside the infrastructure costs.
-    if (this.config.pricing.include_data_transfer && estimates.length > 0) {
+    if (
+      this.config.pricing.include_data_transfer &&
+      estimates.length > 0 &&
+      !resources.some((r) => DATA_TRANSFER_TYPES.has(r.type))
+    ) {
       const seenProviderRegions = new Set<string>();
       const syntheticResources: Array<{ resource: ParsedResource; dtResourceType: string }> = [];
 
@@ -595,33 +557,26 @@ export class CostEngine {
         });
       }
 
-      // Fan out all data transfer calculations concurrently.
-      const dtResults = await Promise.allSettled(
-        syntheticResources.map(({ resource, dtResourceType }) =>
-          this.calculateCost(resource, resource.provider, resource.region).then((dtEstimate) => ({
-            dtEstimate,
-            dtResourceType,
-          })),
-        ),
-      );
-
-      for (const result of dtResults) {
-        if (result.status === "rejected") {
-          logger.error("CostEngine: failed to calculate data transfer cost", {
-            error: result.reason instanceof Error ? result.reason.message : String(result.reason),
-          });
-          continue;
-        }
-
-        const { dtEstimate, dtResourceType } = result.value;
-        estimates.push(dtEstimate);
-
-        const svc = serviceLabel(dtResourceType);
-        byService[svc] = (byService[svc] ?? 0) + dtEstimate.monthly_cost;
-      }
+      await collect(syntheticResources.map(({ resource }) => resource));
     }
-
+    const coverage = {
+      complete: missing.length === 0 && resources.length > 0 && parseWarnings.length === 0,
+      priced: estimates.length,
+      requested: estimates.length + missing.length,
+      missing,
+    };
+    if (!this.config.pricing.include_data_transfer)
+      warnings.push("Synthetic egress excluded by configuration.");
+    if (!coverage.complete) {
+      warnings.push(
+        "Incomplete coverage. Amounts are known subtotals only. Review missing rates and parser warnings.",
+        ...parseWarnings,
+        ...missing.map((m) => m.resource_id + ": " + m.reason),
+      );
+    }
     const totalMonthly = estimates.reduce((sum, e) => sum + e.monthly_cost, 0);
+    if (!Number.isFinite(totalMonthly * 1200))
+      throw new Unavailable("Estimate too large. Check rates and quantities.");
 
     // Surface how much of the total comes from the synthetic default-egress
     // assumption so consumers can see the composition. Kept INSIDE
@@ -634,14 +589,18 @@ export class CostEngine {
     if (estimatedEgressMonthly > 0) {
       warnings.push(
         `total_monthly includes a synthetic estimate of ${DEFAULT_EGRESS_GB} GB/month internet egress ` +
-          `($${(Math.round(estimatedEgressMonthly * 100) / 100).toFixed(2)}/mo, USD) — see estimated_egress_monthly. ` +
+          `($${(Math.round(estimatedEgressMonthly * 100) / 100).toFixed(
+            2,
+          )}/mo, USD) — see estimated_egress_monthly. ` +
           `Set CLOUDCOST_INCLUDE_DATA_TRANSFER=false to exclude it.`,
       );
     }
 
-    const budgetWarnings = this.evaluateBudget(totalMonthly, estimates);
+    const budgetWarnings = coverage.complete ? this.evaluateBudget(totalMonthly, estimates) : [];
 
     return {
+      coverage,
+      pricing_model: this.config.pricing.pricing_model,
       provider: targetProvider,
       region: targetRegion,
       total_monthly: Math.round(totalMonthly * 100) / 100,

@@ -1,307 +1,230 @@
-import { readFileSync } from "node:fs";
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { readMapping } from "../../../src/data/loader.js";
 import {
-  assembleCatalog,
+  MAX_CURRENT_PRICE_AGE_MS,
   catalogMapping,
   catalogRate,
-  generateCatalog,
   machineComponents,
-  MAX_CURRENT_PRICE_AGE_MS,
   parseCatalogMappings,
   type CatalogSku,
 } from "../../../src/pricing/gcp/catalog.js";
 
-const fetchMock = vi.hoisted(() => vi.fn());
-vi.mock("../../../src/pricing/fetch-utils.js", () => ({ fetchWithRetry: fetchMock }));
-const NOW = Date.parse("2026-10-08T04:00:00Z");
-const REGION = "us-central1";
-const csv = readFileSync("scripts/gcp/mapping.csv", "utf8");
-const rules = parseCatalogMappings(csv);
+// Pure parsing and validation of Cloud Billing Catalog SKUs. Every SKU here is
+// made up; none is a provider record.
 
-function sku(
-  description: string,
-  group = "CPU",
-  price = 0.02,
-  service = "Compute Engine",
-  family = "Compute",
-): CatalogSku {
-  return {
-    skuId: description,
-    description,
-    category: {
-      serviceDisplayName: service,
-      resourceFamily: family,
-      resourceGroup: group,
-      usageType: "OnDemand",
+const NOW = Date.parse("2026-06-01T12:00:00Z");
+const HOUR = 3_600_000;
+function sku(overrides: {
+  description?: string;
+  category?: Partial<CatalogSku["category"]>;
+  effective?: string | null;
+  unit?: string;
+  rates?: CatalogSku["pricingInfo"][number]["pricingExpression"]["tieredRates"];
+  history?: number;
+}): CatalogSku {
+  const effective =
+    overrides.effective === undefined ? new Date(NOW - HOUR).toISOString() : overrides.effective;
+  const info = {
+    effectiveTime: effective as string,
+    pricingExpression: {
+      usageUnit: overrides.unit ?? "h",
+      tieredRates: overrides.rates ?? [
+        { startUsageAmount: 0, unitPrice: { currencyCode: "USD", units: "1", nanos: 250_000_000 } },
+      ],
     },
-    serviceRegions: [REGION],
-    pricingInfo: [
-      {
-        effectiveTime: "2026-10-08T00:00:00Z",
-        pricingExpression: {
-          usageUnit: group === "RAM" ? "GiBy.h" : family === "Storage" ? "GiBy.mo" : "h",
-          tieredRates: [
-            {
-              startUsageAmount: 0,
-              unitPrice: {
-                currencyCode: "USD",
-                units: String(Math.floor(price)),
-                nanos: Math.round((price % 1) * 1e9),
-              },
-            },
-          ],
-        },
-      },
-    ],
+  };
+  return {
+    skuId: "TEST-0001",
+    description: overrides.description ?? "Synthetic Instance Core running in Testland",
+    category: {
+      serviceDisplayName: "Compute Engine",
+      resourceFamily: "Compute",
+      resourceGroup: "CPU",
+      usageType: "OnDemand",
+      ...overrides.category,
+    },
+    serviceRegions: ["us-central1"],
+    pricingInfo: effective === null ? [] : [...Array(overrides.history ?? 0).fill(info), info],
   };
 }
 
-const compute = [
-  sku("E2 Instance Core running in Iowa"),
-  sku("E2 Instance Ram running in Iowa", "RAM", 0.003),
-  sku("Storage PD Capacity in Iowa", "PDStandard", 0.04, "Compute Engine", "Storage"),
-  sku("SSD backed PD Capacity in Iowa", "SSD", 0.17, "Compute Engine", "Storage"),
-  sku("Balanced PD Capacity in Iowa", "SSD", 0.1, "Compute Engine", "Storage"),
-  sku("Extreme PD Capacity in Iowa", "SSD", 0.125, "Compute Engine", "Storage"),
-];
-const buckets = [
-  sku("Standard Storage Iowa", "RegionalStorage", 0.02, "Cloud Storage", "Storage"),
-  sku("Nearline Storage Iowa", "NearlineStorage", 0.01, "Cloud Storage", "Storage"),
-  sku("Coldline Storage Iowa", "ColdlineStorage", 0.004, "Cloud Storage", "Storage"),
-  sku("Archive Storage Iowa", "ArchiveStorage", 0.0012, "Cloud Storage", "Storage"),
-];
-const machines = { "e2-standard-2": { cpu: 2, ram: 8 } };
+describe("parseCatalogMappings and catalogMapping", () => {
+  const csv = [
+    "id,service,family,group,description",
+    "cpu.any,Compute Engine,Compute,CPU,% Instance Core running in %",
+    "cpu.synthetic,Compute Engine,Compute,CPU,Synthetic Instance Core running in %",
+    "ram.one,Compute Engine,Compute,RAM,Synthetic Instance Ram _ running in %",
+    'quoted,Compute Engine,Storage,SSD,"Disk, fast (1.5x) in %"',
+    "SECTION HEADING,,,,",
+  ].join("\n");
+  const rules = parseCatalogMappings(csv);
 
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(NOW);
-  fetchMock.mockReset();
-  fetchMock.mockImplementation((url: string) =>
-    Promise.resolve(
-      new Response(JSON.stringify({ skus: url.includes("6F81") ? compute : buckets })),
-    ),
-  );
-  vi.spyOn(console, "log").mockImplementation(() => {});
-});
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+  it("turns SQL LIKE patterns into anchored, case-insensitive expressions", () => {
+    expect(rules.map((rule) => rule.id)).toEqual(["cpu.any", "cpu.synthetic", "ram.one", "quoted"]);
+    expect(rules[0].description.test("Other instance core RUNNING IN Somewhere")).toBe(true);
+    expect(rules[0].description.test("prefix Other Instance Core running")).toBe(false);
+    // _ matches exactly one character.
+    expect(rules[2].description.test("Synthetic Instance Ram A running in X")).toBe(true);
+    expect(rules[2].description.test("Synthetic Instance Ram AB running in X")).toBe(false);
+    // Regular expression metacharacters in a description are literal.
+    expect(rules[3].description.test("Disk, fast (1.5x) in Testland")).toBe(true);
+    expect(rules[3].description.test("Disk, fast (1x5x) in Testland")).toBe(false);
+  });
 
-describe("owned GCP catalog generation", () => {
-  it("keeps C3 and C4 mappings distinct and lets later exclusions win", () => {
-    expect(catalogMapping(sku("C3 Instance Core running in Iowa"), rules)).toBe(
-      "gce.compute.cpu.c3",
-    );
-    expect(catalogMapping(sku("C4 Instance Core running in Iowa"), rules)).toBe(
-      "gce.compute.cpu.c4",
-    );
+  it("lets a later rule win and requires service, family and group to match", () => {
+    expect(catalogMapping(sku({}), rules)).toBe("cpu.synthetic");
     expect(
-      catalogMapping(
-        sku("Nearline Storage Iowa Early Delete", "NearlineStorage", 1, "Cloud Storage", "Storage"),
-        rules,
-      ),
-    ).toBe("storage.nearline.early");
+      catalogMapping(sku({ description: "Another Instance Core running in Testland" }), rules),
+    ).toBe("cpu.any");
+    expect(catalogMapping(sku({ category: { resourceGroup: "GPU" } }), rules)).toBeUndefined();
+    expect(
+      catalogMapping(sku({ category: { serviceDisplayName: "Cloud SQL" } }), rules),
+    ).toBeUndefined();
+    expect(catalogMapping(sku({ description: "Unrelated" }), rules)).toBeUndefined();
   });
-  it("supports SQL LIKE escaping and ordered overrides", () => {
-    const mapping = parseCatalogMappings(
-      "MAPPING,SVC_DISPLAY_NAME,FAMILY,GROUP,SKU_DESCRIPTION\nfirst,Compute Engine,Compute,CPU,A._%\nsecond,Compute Engine,Compute,CPU,A._%\n",
-    );
-    expect(catalogMapping(sku("A.xmore"), mapping)).toBe("second");
-    expect(catalogMapping(sku("ABxmore"), mapping)).toBeUndefined();
+
+  it("parses the shipped mapping table", () => {
+    const shipped = parseCatalogMappings(readMapping("mapping.csv"));
+    expect(shipped.length).toBeGreaterThan(10);
+    for (const rule of shipped) {
+      expect(rule.id).toMatch(/^[a-z0-9.-]+$/);
+      expect(rule.service && rule.family).toBeTruthy();
+      expect(rule.description).toBeInstanceOf(RegExp);
+    }
   });
-  it("assembles the whole instance rather than treating per-core price as its total", () => {
-    const doc = assembleCatalog([...compute, ...buckets], rules, machines, [REGION], NOW);
-    expect(doc.compute.instance["e2-standard-2"].cost[REGION].hour).toBeCloseTo(0.064);
-    expect(doc.compute.storage.ssd.cost[REGION].month).toBe(0.17);
-    expect(doc.storage.bucket.standard.cost[REGION].month).toBe(0.02);
-  });
-  it("includes A100 GPU and bundled local SSD in A2 ultra hourly prices", () => {
-    const a2 = [
-      sku("A2 Instance Core running in Iowa"),
-      sku("A2 Instance Ram running in Iowa", "RAM", 0.003),
-      sku("Nvidia Tesla A100 80GB GPU running in Iowa", "GPU", 5),
-      sku("SSD backed Local Storage in Iowa", "LocalSSD", 0.08, "Compute Engine", "Storage"),
-    ];
-    const doc = assembleCatalog(
-      [...compute, ...buckets, ...a2],
-      rules,
-      { "a2-ultragpu-1g": { cpu: 12, ram: 170, "a100-80gb": 1, "local-ssd": 375 } },
-      [REGION],
-      NOW,
-    );
-    expect(doc.compute.instance["a2-ultragpu-1g"].cost[REGION].hour).toBeCloseTo(
-      0.24 + 0.51 + 5 + (375 * 0.08) / 730,
-    );
-    expect(() =>
-      assembleCatalog(
-        [...compute, ...buckets, ...a2.slice(0, 2)],
-        rules,
-        { "a2-ultragpu-1g": { cpu: 12, ram: 170, "a100-80gb": 1 } },
-        [REGION],
+});
+
+describe("catalogRate", () => {
+  it("returns units plus nanos for one current USD tier", () => {
+    expect(catalogRate(sku({}), "h", NOW)).toBe(1.25);
+    expect(
+      catalogRate(
+        sku({ rates: [{ unitPrice: { currencyCode: "USD", nanos: 5_000_000 } }] }),
+        "h",
         NOW,
       ),
-    ).toThrow("No complete catalog prices");
+    ).toBe(0.005);
+    expect(
+      catalogRate(sku({ rates: [{ unitPrice: { currencyCode: "USD", units: "0" } }] }), "h", NOW),
+    ).toBe(0);
+    // The newest pricing entry is the one read.
+    expect(catalogRate(sku({ history: 2 }), "h", NOW)).toBe(1.25);
   });
-  it("does not emit a region missing any instance component", () => {
-    const rows = structuredClone(compute);
-    rows[0].serviceRegions.push("us-east1");
-    const doc = assembleCatalog([...rows, ...buckets], rules, machines, [REGION, "us-east1"], NOW);
-    expect(doc.compute.instance["e2-standard-2"].cost["us-east1"]).toBeUndefined();
+
+  it("accepts a price up to 48 hours old and nothing older, undated or from the future", () => {
+    expect(MAX_CURRENT_PRICE_AGE_MS).toBe(48 * HOUR);
+    const at = (offset: number) => sku({ effective: new Date(NOW + offset).toISOString() });
+    expect(catalogRate(at(-47 * HOUR), "h", NOW)).toBe(1.25);
+    expect(catalogRate(at(-48 * HOUR), "h", NOW)).toBe(1.25);
+    expect(() => catalogRate(at(-48 * HOUR - 1), "h", NOW)).toThrow(
+      /missing, future or stale current pricing/,
+    );
+    expect(() => catalogRate(at(1), "h", NOW)).toThrow(/missing, future or stale/);
+    expect(() => catalogRate(sku({ effective: "not a date" }), "h", NOW)).toThrow(
+      /latest effective not a date/,
+    );
+    expect(() => catalogRate(sku({ effective: null }), "h", NOW)).toThrow(
+      /SKU TEST-0001 .*\(0 pricing entries, latest effective absent, checked 2026-06-01T12:00:00.000Z; "Synthetic Instance Core running in Testland"\)/,
+    );
   });
-  it("rejects ambiguous prices instead of choosing a cheaper duplicate", () => {
-    const duplicate = sku("E2 Instance Core running in Other Iowa", "CPU", 0.01);
+
+  it("rejects a unit, currency or amount it cannot vouch for", () => {
+    expect(() => catalogRate(sku({ unit: "GiBy.mo" }), "h", NOW)).toThrow(
+      "SKU TEST-0001: expected h, got GiBy.mo",
+    );
+    expect(() => catalogRate(sku({ rates: [] }), "h", NOW)).toThrow(
+      "SKU TEST-0001 has no pricing tiers",
+    );
+    const money = (unitPrice: object) =>
+      sku({ rates: [{ startUsageAmount: 0, unitPrice: unitPrice as never }] });
+    for (const bad of [
+      { currencyCode: "EUR", units: "1" },
+      { currencyCode: "USD", units: "1", nanos: 1_000_000_000 },
+      { currencyCode: "USD", units: "1", nanos: -1 },
+      { currencyCode: "USD", units: "1", nanos: 0.5 },
+      { currencyCode: "USD", units: "9007199254740993" },
+    ])
+      expect(() => catalogRate(money(bad), "h", NOW), JSON.stringify(bad)).toThrow(
+        "SKU TEST-0001 has invalid USD money",
+      );
+    for (const malformed of [
+      { currencyCode: "USD" },
+      { currencyCode: "USD", units: 1 },
+      { currencyCode: "USD", units: "1.5" },
+      { currencyCode: "USD", units: "-1" },
+    ])
+      expect(() => catalogRate(money(malformed), "h", NOW), JSON.stringify(malformed)).toThrow();
+  });
+
+  it("rejects tiered and allowance pricing instead of picking a tier", () => {
+    const usd = (nanos: number) => ({ currencyCode: "USD", units: "0", nanos });
     expect(() =>
-      assembleCatalog([...compute, duplicate, ...buckets], rules, machines, [REGION], NOW),
-    ).toThrow("Ambiguous");
-  });
-  it("validates money units and excludes a zero-priced free allowance", () => {
-    const item = sku("E2 Instance Core running in Iowa", "CPU", 3.5);
-    expect(catalogRate(item, "h", NOW)).toBe(3.5);
-    item.pricingInfo[0].pricingExpression.tieredRates.unshift({
-      startUsageAmount: 0,
-      unitPrice: { currencyCode: "USD", units: "0", nanos: 0 },
-    });
-    expect(catalogRate(item, "h", NOW)).toBe(3.5);
-  });
-  it.each([
-    "currency",
-    "unit",
-    "nanos",
-    "units",
-    "stale",
-    "future",
-    "missing",
-    "tiers",
-    "variable",
-  ])("fails closed for %s catalog pricing", (kind) => {
-    const item = sku("E2 Instance Core running in Iowa");
-    const info = item.pricingInfo[0];
-    const money = info.pricingExpression.tieredRates[0].unitPrice;
-    if (kind === "currency") money.currencyCode = "EUR";
-    if (kind === "unit") info.pricingExpression.usageUnit = "GiBy.mo";
-    if (kind === "nanos") money.nanos = -1;
-    if (kind === "units") money.units = "NaN";
-    if (kind === "stale") info.effectiveTime = "2026-10-01T00:00:00Z";
-    if (kind === "future") info.effectiveTime = "2026-10-09T00:00:00Z";
-    if (kind === "missing") item.pricingInfo = [];
-    if (kind === "tiers") info.pricingExpression.tieredRates = [];
-    if (kind === "variable")
-      info.pricingExpression.tieredRates.push({
-        startUsageAmount: 5,
-        unitPrice: { currencyCode: "USD", nanos: 10 },
-      });
-    expect(() => catalogRate(item, "h", NOW)).toThrow();
-  });
-  it.each([
-    [
-      "future",
-      (item: CatalogSku) => (item.pricingInfo[0].effectiveTime = "2026-10-09T00:00:00Z"),
-      "1 pricing entries, latest effective 2026-10-09T00:00:00Z",
-    ],
-    [
-      "stale",
-      (item: CatalogSku) => (item.pricingInfo[0].effectiveTime = "2026-10-01T00:00:00Z"),
-      "1 pricing entries, latest effective 2026-10-01T00:00:00Z",
-    ],
-    [
-      "missing",
-      (item: CatalogSku) => (item.pricingInfo = []),
-      "0 pricing entries, latest effective absent",
-    ],
-  ])("says what it found when %s pricing fails", (_kind, edit, found) => {
-    const item = sku("E2 Instance Core running in Iowa");
-    edit(item);
-    expect(() => catalogRate(item, "h", NOW)).toThrow(
-      `SKU E2 Instance Core running in Iowa has missing, future or stale current pricing (${found}, checked 2026-10-08T04:00:00.000Z; "E2 Instance Core running in Iowa")`,
-    );
-  });
-  // NOW is 2026-10-08T04:00:00Z. Google stamps prices daily at 08:00Z and
-  // publishes the stamp hours later, so a healthy catalog can be more than a
-  // day behind. The limit is two days.
-  it.each([
-    ["the stamp observed 28 hours old on 2026-12-13", "2026-10-07T00:00:00Z"],
-    ["a stamp one second inside two days", "2026-10-06T04:00:01Z"],
-    ["a stamp exactly two days old", "2026-10-06T04:00:00Z"],
-  ])("accepts %s", (_label, effectiveTime) => {
-    const item = sku("E2 Instance Core running in Iowa", "CPU", 3.5);
-    item.pricingInfo[0].effectiveTime = effectiveTime;
-    expect(catalogRate(item, "h", NOW)).toBe(3.5);
-  });
-  it.each([
-    ["one second past two days", "2026-10-06T03:59:59Z"],
-    ["three days old", "2026-10-05T04:00:00Z"],
-  ])("rejects a stamp %s as stale", (_label, effectiveTime) => {
-    const item = sku("E2 Instance Core running in Iowa", "CPU", 3.5);
-    item.pricingInfo[0].effectiveTime = effectiveTime;
-    expect(() => catalogRate(item, "h", NOW)).toThrow("stale current pricing");
-  });
-  it("keeps the staleness limit at two days", () => {
-    expect(MAX_CURRENT_PRICE_AGE_MS).toBe(48 * 3_600_000);
-  });
-  it("rejects unsupported families and invalid shape quantities", () => {
-    expect(() => machineComponents("bogus-2", { cpu: 2, ram: 4 })).toThrow("Unsupported");
-    expect(() => machineComponents("e2-standard-2", { cpu: 0, ram: 4 })).toThrow("Invalid");
-  });
-  it("keeps the credential only in a header and records source time separately", async () => {
-    const doc = await generateCatalog("private-test-key", csv, machines, [REGION]);
-    expect(doc.about.generated).toBe("2026-10-08T04:00:00.000Z");
-    expect(doc.catalog.sources[0].source_vintage).toBe("2026-10-08T00:00:00.000Z");
-    expect(doc.catalog.sources[0].retrieved_at).toBe("2026-10-08T04:00:00.000Z");
-    expect(doc.catalog.sources[0].sha256).toMatch(/^[a-f0-9]{64}$/);
-    for (const [url, init] of fetchMock.mock.calls) {
-      expect(url).not.toContain("private-test-key");
-      expect(init.headers).toEqual({ "x-goog-api-key": "private-test-key" });
-      expect(init.redirect).toBe("error");
-    }
-    expect(JSON.stringify(doc)).not.toContain("private-test-key");
-  });
-  it("waits for all pages, including Cloud Storage, before generation", async () => {
-    let page = 0;
-    fetchMock.mockImplementation((url: string) =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify(
-            url.includes("6F81")
-              ? ++page === 1
-                ? { skus: compute.slice(0, 2), nextPageToken: "next" }
-                : { skus: compute.slice(2) }
-              : { skus: buckets },
-          ),
-        ),
+      catalogRate(
+        sku({
+          rates: [
+            { startUsageAmount: 0, unitPrice: usd(0) },
+            { startUsageAmount: 5, unitPrice: usd(20_000_000) },
+          ],
+        }),
+        "h",
+        NOW,
       ),
+    ).toThrow("SKU TEST-0001 has unsupported variable pricing tiers");
+    expect(() =>
+      catalogRate(sku({ rates: [{ startUsageAmount: 1, unitPrice: usd(20_000_000) }] }), "h", NOW),
+    ).toThrow("unsupported variable pricing tiers");
+  });
+});
+
+describe("machineComponents", () => {
+  it("names the CPU and memory components of a supported family", () => {
+    expect(machineComponents("e2-standard-2", { cpu: 2, ram: 8 })).toEqual([
+      ["gce.compute.cpu.e2", 2],
+      ["gce.compute.ram.e2", 8],
+    ]);
+    expect(machineComponents("c2-standard-4", { cpu: 4, ram: 16 })).toEqual([
+      ["gce.compute.cpu.compute.optimized", 4],
+      ["gce.compute.ram.compute.optimized", 16],
+    ]);
+    expect(machineComponents("n2d-highmem-2", { cpu: 2, ram: 16 }).map(([id]) => id)).toEqual([
+      "gce.compute.cpu.n2d",
+      "gce.compute.ram.n2d",
+    ]);
+  });
+
+  it("adds accelerators and local disks, converting a monthly disk to hours", () => {
+    expect(
+      machineComponents("a2-highgpu-1g", {
+        cpu: 12,
+        ram: 85,
+        a100: 1,
+        "a100-80gb": 2,
+        "local-ssd": 730,
+      }),
+    ).toEqual([
+      ["gce.compute.cpu.a2", 12],
+      ["gce.compute.ram.a2", 85],
+      ["gce.compute.gpu.a100", 1],
+      ["gce.compute.gpu.a100.80gb", 2],
+      ["gce.storage.ssd.local", 1],
+    ]);
+  });
+
+  it("refuses a family it has no components for and impossible quantities", () => {
+    expect(() => machineComponents("m1-ultramem-40", { cpu: 40, ram: 961 })).toThrow(
+      "Unsupported machine family m1",
     );
-    const doc = await generateCatalog("key", csv, machines, [REGION]);
-    expect(doc.catalog.sources[0].pages).toBe(2);
-    expect(doc.catalog.sources[0].sku_count).toBe(6);
-    expect(fetchMock.mock.calls[1][0]).toContain("pageToken=next");
+    expect(() => machineComponents("n1-standard-2", { cpu: 2, ram: 7.5 })).toThrow(
+      "Unsupported machine family n1",
+    );
+    expect(() => machineComponents("e2-broken", { cpu: 0, ram: 8 })).toThrow(
+      "Invalid machine quantities for e2-broken",
+    );
+    expect(() => machineComponents("e2-broken", { cpu: 2, ram: Number.NaN })).toThrow(
+      "Invalid machine quantities",
+    );
+    expect(() => machineComponents("e2-broken", { cpu: 2, ram: 8, "local-ssd": -730 })).toThrow(
+      "Invalid machine quantities",
+    );
   });
-  it("requires a credential without consulting an old public snapshot", async () => {
-    await expect(generateCatalog("", csv, machines, [REGION])).rejects.toThrow("required");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-  it.each(["403", "disconnect", "malformed", "empty", "repeated-token", "duplicate-sku"])(
-    "does not generate after %s pagination",
-    async (kind) => {
-      let calls = 0;
-      fetchMock.mockImplementation(() => {
-        calls++;
-        if (kind === "403")
-          return Promise.resolve(new Response("secret should not be logged", { status: 403 }));
-        if (kind === "disconnect" && calls > 1) return Promise.reject(new Error("disconnected"));
-        if (kind === "malformed") return Promise.resolve(new Response("{}"));
-        if (kind === "empty") return Promise.resolve(new Response('{"skus":[]}'));
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              skus:
-                kind === "repeated-token" && calls > 1 ? [sku("unmapped-but-distinct")] : compute,
-              nextPageToken: "next",
-            }),
-          ),
-        );
-      });
-      await expect(generateCatalog("key", csv, machines, [REGION])).rejects.toThrow();
-    },
-  );
 });

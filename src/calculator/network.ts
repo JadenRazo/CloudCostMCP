@@ -1,5 +1,6 @@
+import { Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
-import { makeCostEstimate } from "./estimate-factory.js";
+import { makeCostEstimate, noteAssumption } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
@@ -29,18 +30,9 @@ export async function calculateNatGatewayCost(
   const natPrice = await pricingEngine.getProvider(targetProvider).getNatGatewayPrice(targetRegion);
 
   let totalMonthly = 0;
-  let natPricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const natPricingSource = "local" as const;
 
   if (natPrice) {
-    const rawSource = natPrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      natPricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      natPricingSource = "fallback";
-    } else {
-      natPricingSource = "live";
-    }
-
     const hourlyCharge = natPrice.price_per_unit * monthlyHours;
     breakdown.push({
       description: `NAT Gateway hourly charge (${monthlyHours}h/month)`,
@@ -50,32 +42,33 @@ export async function calculateNatGatewayCost(
       monthly_cost: hourlyCharge,
     });
     totalMonthly += hourlyCharge;
+    noteAssumption(notes, natPrice);
 
-    // Data processing component.
-    const perGbPrice = parseFloat(natPrice.attributes?.per_gb_price ?? "0");
-    if (perGbPrice > 0) {
-      const dataGb =
-        (resource.attributes.data_processed_gb as number | undefined) ?? DEFAULT_NAT_DATA_GB;
-
-      if (
-        !resource.attributes.data_processed_gb ||
-        (resource.attributes.data_processed_gb as number) <= 0
-      ) {
-        notes.push(
-          `Data processing cost estimated at ${dataGb} GB/month; provide data_processed_gb attribute for accuracy`,
-        );
-      }
-
-      const dataCharge = perGbPrice * dataGb;
-      breakdown.push({
-        description: `NAT Gateway data processing (${dataGb} GB/month)`,
-        unit: "GB",
-        quantity: dataGb,
-        unit_price: perGbPrice,
-        monthly_cost: dataCharge,
-      });
-      totalMonthly += dataCharge;
+    // Data processing component. An explicit zero volume is a real zero.
+    const declaredGb = resource.attributes.data_processed_gb as number | undefined;
+    if (declaredGb !== undefined && !(Number.isFinite(declaredGb) && declaredGb >= 0))
+      throw new Unavailable("Invalid data_processed_gb. Use a number from zero.");
+    const dataGb = declaredGb ?? DEFAULT_NAT_DATA_GB;
+    const dataPrice = await pricingEngine
+      .getProvider(targetProvider)
+      .getUsagePrice("NAT_DATA_GB", targetRegion, dataGb);
+    const perGbPrice = dataPrice.price_per_unit;
+    noteAssumption(notes, dataPrice);
+    if (declaredGb === undefined) {
+      notes.push(
+        `Data processing cost estimated at ${dataGb} GB/month; provide data_processed_gb attribute for accuracy`,
+      );
     }
+
+    const dataCharge = perGbPrice * dataGb;
+    breakdown.push({
+      description: `NAT Gateway data processing (${dataGb} GB/month)`,
+      unit: "GB",
+      quantity: dataGb,
+      unit_price: perGbPrice,
+      monthly_cost: dataCharge,
+    });
+    totalMonthly += dataCharge;
   } else {
     notes.push(`No pricing data found for ${resource.type} in ${targetRegion}`);
   }
@@ -115,19 +108,11 @@ export async function calculateLoadBalancerCost(
     .getLoadBalancerPrice(lbType, targetRegion);
 
   let totalMonthly = 0;
-  let lbPricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const lbPricingSource = "local" as const;
 
   if (lbPrice) {
-    const rawSource = lbPrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      lbPricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      lbPricingSource = "fallback";
-    } else {
-      lbPricingSource = "live";
-    }
-
     totalMonthly = lbPrice.price_per_unit * monthlyHours;
+    noteAssumption(notes, lbPrice);
     breakdown.push({
       description: `Load Balancer hourly charge (${monthlyHours}h/month)`,
       unit: "Hrs",

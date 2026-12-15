@@ -1,3 +1,5 @@
+> Historical 1.x documentation. Pricing, caching, automation and release instructions below are obsolete. See [migration](PRICING_MIGRATION.md) and [pricing policy](PRICING_POLICY.md) before use.
+
 # Troubleshooting
 
 Common friction points and how to resolve them.

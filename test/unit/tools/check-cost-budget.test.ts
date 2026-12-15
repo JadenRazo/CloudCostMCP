@@ -422,4 +422,19 @@ resource "aws_instance" "evil‮_rotated" {
       else process.env.CLOUDCOST_GUARDRAIL_WARN_RATIO = prevRatio;
     }
   });
+  it("blocks unknown SKUs even without thresholds", async () => {
+    const result = await checkCostBudget(
+      {
+        files: [{ path: "main.tf", content: CHEAP_TF.replace("t3.micro", "unmatched") }],
+        provider: "aws",
+      },
+      pricingEngine,
+      config,
+    );
+    expect(result).toMatchObject({
+      verdict: "block",
+      total_monthly: null,
+      error: "incomplete_coverage",
+    });
+  });
 });

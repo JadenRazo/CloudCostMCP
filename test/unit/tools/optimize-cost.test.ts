@@ -1,262 +1,139 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { PricingCache } from "../../../src/pricing/cache.js";
-import { PricingEngine } from "../../../src/pricing/pricing-engine.js";
-import { DEFAULT_CONFIG } from "../../../src/types/config.js";
-import { optimizeCost } from "../../../src/tools/optimize-cost.js";
-import { tempDbPath } from "../../helpers/factories.js";
+import { describe, expect, it } from "vitest";
+import { mapInstance } from "../../../src/mapping/instance-mapper.js";
+import { mapRegion } from "../../../src/mapping/region-mapper.js";
+import { optimizeCost, optimizeCostSchema } from "../../../src/tools/optimize-cost.js";
+import { rate, rated, type RateRow } from "../../helpers/rates.js";
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
+// Recommendations computed from synthetic rates on all three providers.
 
-// A purposely over-specified config so the optimizer has something concrete to
-// flag (large instance that could be downsized).
-const LARGE_INSTANCE_TF = `
-provider "aws" {
-  region = "us-east-1"
+const hcl = (body: string) => 'provider "aws" {\n  region = "us-east-1"\n}\n' + body;
+const instance = (type: string, tags = "") =>
+  hcl('resource "aws_instance" "web" {\n  instance_type = "' + type + '"\n' + tags + "}\n");
+/** The same synthetic instance on every provider, in the regions the tool will ask for. */
+function everywhere(type: string, prices: { aws: number; azure: number; gcp: number }): RateRow[] {
+  return (["aws", "azure", "gcp"] as const).map((provider) =>
+    rate(
+      provider,
+      "compute",
+      mapInstance(type, "aws", provider)!,
+      prices[provider],
+      undefined,
+      mapRegion("us-east-1", "aws", provider),
+    ),
+  );
 }
-
-resource "aws_instance" "heavy" {
-  ami           = "ami-0c55b159cbfafe1f0"
-  instance_type = "m5.4xlarge"
+async function optimize(rows: RateRow[], content: string, providers?: string[]) {
+  const engine = rated(rows);
+  return (await optimizeCost(
+    optimizeCostSchema.parse({
+      files: [{ path: "main.tf", content }],
+      ...(providers ? { providers } : {}),
+    }),
+    engine.pricing,
+    engine.config,
+  )) as {
+    recommendations: Record<string, unknown>[];
+    coverage: Record<string, unknown>[];
+    reserved_pricing: unknown[];
+    warnings: string[];
+    total_potential_savings: number;
+  };
 }
-
-resource "aws_instance" "web" {
-  ami           = "ami-0c55b159cbfafe1f0"
-  instance_type = "t3.micro"
-}
-`;
-
-const SINGLE_SMALL_INSTANCE_TF = `
-provider "aws" {
-  region = "us-east-1"
-}
-
-resource "aws_instance" "nano" {
-  ami           = "ami-0c55b159cbfafe1f0"
-  instance_type = "t3.nano"
-}
-`;
-
-const MULTI_RESOURCE_TF = `
-provider "aws" {
-  region = "us-east-1"
-}
-
-resource "aws_instance" "app" {
-  ami           = "ami-0c55b159cbfafe1f0"
-  instance_type = "t3.small"
-}
-
-resource "aws_db_instance" "db" {
-  identifier        = "app-db"
-  engine            = "postgres"
-  engine_version    = "15.4"
-  instance_class    = "db.t3.medium"
-  allocated_storage = 100
-  storage_type      = "gp3"
-}
-
-resource "aws_ebs_volume" "disk" {
-  availability_zone = "us-east-1a"
-  size              = 200
-  type              = "gp3"
-}
-`;
-
-// ---------------------------------------------------------------------------
-// Suite
-// ---------------------------------------------------------------------------
 
 describe("optimizeCost", () => {
-  let dbPath: string;
-  let cache: PricingCache;
-  let pricingEngine: PricingEngine;
-
-  beforeEach(() => {
-    dbPath = tempDbPath("cloudcost-optimize-test");
-    cache = new PricingCache(dbPath);
-    pricingEngine = new PricingEngine(cache, DEFAULT_CONFIG);
-  });
-
-  afterEach(() => {
-    cache?.close();
-    const dir = join(dbPath, "..");
-    if (existsSync(dir)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  // -------------------------------------------------------------------------
-  // Happy path — result shape
-  // -------------------------------------------------------------------------
-
-  it("returns recommendations, reserved_pricing, and total_potential_savings", async () => {
-    const result = (await optimizeCost(
-      {
-        files: [{ path: "main.tf", content: LARGE_INSTANCE_TF }],
-        providers: ["aws", "azure", "gcp"],
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    expect(Array.isArray(result.recommendations)).toBe(true);
-    expect(Array.isArray(result.reserved_pricing)).toBe(true);
-    expect(typeof result.total_potential_savings).toBe("number");
-  });
-
-  it("total_potential_savings is the sum of all recommendation monthly_savings", async () => {
-    const result = (await optimizeCost(
-      {
-        files: [{ path: "main.tf", content: MULTI_RESOURCE_TF }],
-        providers: ["aws", "azure", "gcp"],
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    const recommendations = result.recommendations as Array<Record<string, unknown>>;
-    const summedSavings = recommendations.reduce(
-      (acc, r) => acc + (r.monthly_savings as number),
-      0,
+  it("recommends the cheapest provider when it saves at least a fifth", async () => {
+    const result = await optimize(
+      everywhere("t3.large", { aws: 1, azure: 0.5, gcp: 0.25 }),
+      instance("t3.large"),
     );
-    expect(result.total_potential_savings as number).toBeCloseTo(summedSavings, 2);
-  });
-
-  it("total_potential_savings is non-negative", async () => {
-    const result = (await optimizeCost(
+    expect(result.recommendations).toEqual([
       {
-        files: [{ path: "main.tf", content: LARGE_INSTANCE_TF }],
-        providers: ["aws", "azure", "gcp"],
+        resource_id: "aws_instance.web",
+        resource_name: "web",
+        type: "switch_provider",
+        description:
+          "GCP offers this resource at $182.50/month vs $730.00/month on AWS, saving approximately 75%.",
+        current_monthly_cost: 730,
+        estimated_monthly_cost: 182.5,
+        monthly_savings: 547.5,
+        percentage_savings: 75,
+        confidence: "medium",
+        provider: "gcp",
       },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    expect(result.total_potential_savings as number).toBeGreaterThanOrEqual(0);
-  });
-
-  // -------------------------------------------------------------------------
-  // Recommendations shape
-  // -------------------------------------------------------------------------
-
-  it("each recommendation entry has the required fields when recommendations exist", async () => {
-    const result = (await optimizeCost(
-      {
-        files: [{ path: "main.tf", content: LARGE_INSTANCE_TF }],
-        providers: ["aws", "azure", "gcp"],
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    const recommendations = result.recommendations as Array<Record<string, unknown>>;
-    for (const rec of recommendations) {
-      expect(typeof rec.type).toBe("string");
-      expect(typeof rec.resource_id).toBe("string");
-      expect(typeof rec.monthly_savings).toBe("number");
-      expect(rec.monthly_savings as number).toBeGreaterThanOrEqual(0);
+    ]);
+    expect(result.total_potential_savings).toBe(547.5);
+    expect(result.warnings).toEqual([
+      "No approved reservation discount table. Savings are illustrative.",
+    ]);
+    expect(result.reserved_pricing).toEqual([]);
+    expect(result.coverage.map((c) => c.provider)).toEqual(["aws", "azure", "gcp"]);
+    for (const entry of result.coverage) {
+      expect(entry).toMatchObject({ complete: true, priced: 1, requested: 1, missing: [] });
+      expect(entry.pricing_metadata).toMatchObject({ source: "local", staleness: "fresh" });
     }
   });
 
-  // -------------------------------------------------------------------------
-  // Reserved pricing shape
-  // -------------------------------------------------------------------------
-
-  it("reserved_pricing entries have the required fields", async () => {
-    const result = (await optimizeCost(
-      {
-        files: [{ path: "main.tf", content: MULTI_RESOURCE_TF }],
-        providers: ["aws"],
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    const reserved = result.reserved_pricing as Array<Record<string, unknown>>;
-    // There should be reserved pricing for resources with a non-zero cost.
-    expect(reserved.length).toBeGreaterThan(0);
-
-    for (const entry of reserved) {
-      expect(typeof entry.resource_id).toBe("string");
-      expect(typeof entry.resource_name).toBe("string");
-      expect(typeof entry.resource_type).toBe("string");
-      expect(typeof entry.provider).toBe("string");
-    }
+  it("does not recommend a switch for a small saving or within one provider", async () => {
+    const close = await optimize(
+      everywhere("t3.large", { aws: 1, azure: 0.9, gcp: 0.85 }),
+      instance("t3.large"),
+    );
+    expect(close.recommendations).toEqual([]);
+    expect(close.total_potential_savings).toBe(0);
+    const only = await optimize(
+      everywhere("t3.large", { aws: 1, azure: 0.5, gcp: 0.25 }),
+      instance("t3.large"),
+      ["aws"],
+    );
+    expect(only.recommendations).toEqual([]);
+    expect(only.coverage.map((c) => c.provider)).toEqual(["aws"]);
   });
 
-  it("reserved_pricing is empty when all resources have zero cost", async () => {
-    const emptyTf = `
-provider "aws" {
-  region = "us-east-1"
-}
-`;
-    const result = (await optimizeCost(
-      {
-        files: [{ path: "main.tf", content: emptyTf }],
-        providers: ["aws"],
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    const reserved = result.reserved_pricing as Array<Record<string, unknown>>;
-    expect(reserved.length).toBe(0);
-    expect(result.total_potential_savings).toBe(0);
+  it("suggests right-sizing a large instance unless its tags say it is busy", async () => {
+    const rows = [rate("aws", "compute", "t3.xlarge", 2)];
+    const idle = await optimize(rows, instance("t3.xlarge"), ["aws"]);
+    expect(idle.recommendations).toHaveLength(1);
+    expect(idle.recommendations[0]).toMatchObject({
+      type: "right_size",
+      current_monthly_cost: 1460,
+      percentage_savings: 30,
+      provider: "aws",
+    });
+    expect(idle.recommendations[0].monthly_savings).toBeCloseTo(438, 9);
+    expect(idle.recommendations[0].estimated_monthly_cost).toBeCloseTo(1022, 9);
+    expect(idle.total_potential_savings).toBe(438);
+    const busy = await optimize(
+      rows,
+      instance("t3.xlarge", '  tags = {\n    Environment = "production"\n  }\n'),
+      ["aws"],
+    );
+    expect(busy.recommendations).toEqual([]);
   });
 
-  // -------------------------------------------------------------------------
-  // Provider variations
-  // -------------------------------------------------------------------------
-
-  it("runs against only aws when providers is [aws]", async () => {
-    const result = (await optimizeCost(
-      {
-        files: [{ path: "main.tf", content: SINGLE_SMALL_INSTANCE_TF }],
-        providers: ["aws"],
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    // Should complete without throwing and return the standard structure.
-    expect(Array.isArray(result.recommendations)).toBe(true);
-    expect(Array.isArray(result.reserved_pricing)).toBe(true);
-    expect(typeof result.total_potential_savings).toBe("number");
+  it("suggests a cooler tier for standard object storage", async () => {
+    const result = await optimize(
+      [rate("aws", "storage", "STANDARD", 0.25)],
+      hcl('resource "aws_s3_bucket" "assets" {}\n'),
+      ["aws"],
+    );
+    expect(result.recommendations).toHaveLength(1);
+    expect(result.recommendations[0]).toMatchObject({
+      type: "storage_tier",
+      current_monthly_cost: 25,
+      percentage_savings: 40,
+      confidence: "low",
+    });
+    expect(result.recommendations[0].monthly_savings).toBeCloseTo(10, 9);
+    expect(result.total_potential_savings).toBe(10);
   });
 
-  it("runs against aws and gcp when providers is [aws, gcp]", async () => {
-    const result = (await optimizeCost(
-      {
-        files: [{ path: "main.tf", content: SINGLE_SMALL_INSTANCE_TF }],
-        providers: ["aws", "gcp"],
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    expect(Array.isArray(result.recommendations)).toBe(true);
-    expect(typeof result.total_potential_savings).toBe("number");
-  });
-
-  // -------------------------------------------------------------------------
-  // Edge case — single tiny resource
-  // -------------------------------------------------------------------------
-
-  it("handles a single minimal resource without throwing", async () => {
-    const result = (await optimizeCost(
-      {
-        files: [{ path: "main.tf", content: SINGLE_SMALL_INSTANCE_TF }],
-        providers: ["aws", "azure", "gcp"],
-      },
-      pricingEngine,
-      DEFAULT_CONFIG,
-    )) as Record<string, unknown>;
-
-    expect(typeof result.total_potential_savings).toBe("number");
-    expect(result.total_potential_savings as number).toBeGreaterThanOrEqual(0);
+  it("makes no recommendation from an incomplete comparison", async () => {
+    const rows = everywhere("t3.large", { aws: 1, azure: 0.5, gcp: 0.25 }).filter(
+      (r) => r.provider !== "gcp",
+    );
+    await expect(optimize(rows, instance("t3.large"))).rejects.toThrow(/^Incomplete coverage\./);
+    await expect(optimize(rows, instance("t3.large"), ["aws", "azure"])).resolves.toMatchObject({
+      total_potential_savings: 365,
+    });
   });
 });

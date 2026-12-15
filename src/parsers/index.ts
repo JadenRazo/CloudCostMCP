@@ -88,6 +88,16 @@ export async function parseTerraform(
   basePath?: string,
   resolveModulesEnabled = true,
 ): Promise<ResourceInventory> {
+  if (files.length === 1 && !/\.(?:tf|tofu)$/.test(files[0].path)) {
+    const { detectFormat } = await import("./format-detector.js");
+    const parser = detectFormat(files);
+    if (parser && parser.name !== "Terraform")
+      return parser.parse(files, {
+        variableOverrides: tfvarsContent,
+        basePath,
+        resolveModules: resolveModulesEnabled,
+      });
+  }
   const warnings: string[] = [];
   const parsedJsons: Array<{ path: string; json: Record<string, unknown> }> = [];
 

@@ -47,6 +47,7 @@ resource "google_compute_instance" "web" {
   boot_disk {
     initialize_params {
       image = "debian-cloud/debian-11"
+      type = "pd-ssd"
       size  = 50
     }
   }
@@ -317,7 +318,7 @@ resource "aws_instance" "x" {
     expect(byResource.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("returns zero total_monthly for a config with no priceable resources", async () => {
+  it("returns null total_monthly for a config with no priceable resources", async () => {
     // A provider block only — no resources.
     const emptyTf = `
 provider "aws" {
@@ -334,7 +335,7 @@ provider "aws" {
       DEFAULT_CONFIG,
     )) as Record<string, unknown>;
 
-    expect(result.total_monthly).toBe(0);
+    expect(result.total_monthly).toBeNull();
     const byResource = result.by_resource as Array<Record<string, unknown>>;
     expect(byResource.length).toBe(0);
   });

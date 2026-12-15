@@ -1,3 +1,4 @@
+import { component } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -10,33 +11,6 @@ const MONTHLY_HOURS = 730;
 // ---------------------------------------------------------------------------
 
 // Hourly price by sku_name (new provider) or tier+size (old provider)
-const APP_SERVICE_PRICES: Record<string, number> = {
-  // Free / Shared
-  f1: 0.0,
-  free: 0.0,
-  d1: 0.013,
-  shared: 0.013,
-  // Basic
-  b1: 0.075,
-  b2: 0.15,
-  b3: 0.3,
-  // Standard
-  s1: 0.1,
-  s2: 0.2,
-  s3: 0.4,
-  // Premium v2
-  p1v2: 0.2,
-  p2v2: 0.4,
-  p3v2: 0.8,
-  // Premium v3
-  p1v3: 0.175,
-  p2v3: 0.35,
-  p3v3: 0.7,
-  // Isolated
-  i1: 0.3,
-  i2: 0.6,
-  i3: 1.2,
-};
 
 /**
  * Calculates the monthly cost for an Azure App Service Plan.
@@ -63,34 +37,25 @@ export function calculateAppServicePlanCost(
     lookupKey = skuSize;
   }
 
-  const hourlyPrice = APP_SERVICE_PRICES[lookupKey] ?? APP_SERVICE_PRICES[skuTier];
+  const hourlyPrice = component("APP_SERVICE_PRICES:" + (lookupKey || skuTier));
   let totalMonthly = 0;
-  let pricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const pricingSource = "local" as const;
 
-  if (hourlyPrice !== undefined) {
-    totalMonthly = hourlyPrice * MONTHLY_HOURS;
+  totalMonthly = hourlyPrice * MONTHLY_HOURS;
 
-    if (totalMonthly === 0) {
-      notes.push(
-        `App Service Plan ${skuName || skuSize || skuTier} is on the free tier ($0/month)`,
-      );
-    } else {
-      breakdown.push({
-        description: `App Service Plan ${skuName || skuSize || skuTier} (${MONTHLY_HOURS}h/month)`,
-        unit: "Hrs",
-        quantity: MONTHLY_HOURS,
-        unit_price: hourlyPrice,
-        monthly_cost: totalMonthly,
-      });
-    }
-
-    pricingSource = "fallback";
-    notes.push(`Azure App Service Plan: SKU ${skuName || `${skuTier} ${skuSize}`}`);
+  if (totalMonthly === 0) {
+    notes.push(`App Service Plan ${skuName || skuSize || skuTier} is on the free tier ($0/month)`);
   } else {
-    notes.push(
-      `No pricing found for App Service Plan SKU "${skuName || skuSize || skuTier}"; cost reported as $0`,
-    );
+    breakdown.push({
+      description: `App Service Plan ${skuName || skuSize || skuTier} (${MONTHLY_HOURS}h/month)`,
+      unit: "Hrs",
+      quantity: MONTHLY_HOURS,
+      unit_price: hourlyPrice,
+      monthly_cost: totalMonthly,
+    });
   }
+
+  notes.push(`Azure App Service Plan: SKU ${skuName || `${skuTier} ${skuSize}`}`);
 
   return makeCostEstimate({
     resource,
@@ -108,20 +73,12 @@ export function calculateAppServicePlanCost(
 // Azure Cosmos DB pricing
 // ---------------------------------------------------------------------------
 
-// Serverless: $0.25/million RU
-const COSMOS_SERVERLESS_PER_MILLION_RU = 0.25;
-// Provisioned: $0.008/hr per 100 RU/s
-const COSMOS_PROVISIONED_PER_100_RU_PER_HR = 0.008;
-// Storage: $0.25/GB/month
-const COSMOS_STORAGE_PER_GB = 0.25;
 const DEFAULT_COSMOS_PROVISIONED_RU = 400;
 const DEFAULT_COSMOS_SERVERLESS_RU_MILLION = 1;
 
 /**
  * Calculates the monthly cost for an Azure Cosmos DB account.
  *
- * Serverless: $0.25/million RU consumed
- * Provisioned: $0.008/hr per 100 RU/s + $0.25/GB storage
  */
 export function calculateCosmosDbCost(
   resource: ParsedResource,
@@ -140,18 +97,18 @@ export function calculateCosmosDbCost(
   const throughput = resource.attributes.throughput as number | undefined;
 
   let totalMonthly = 0;
-  const pricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const pricingSource = "local" as const;
 
   if (isServerless) {
     const ruMillions = DEFAULT_COSMOS_SERVERLESS_RU_MILLION;
-    const ruCost = ruMillions * COSMOS_SERVERLESS_PER_MILLION_RU;
+    const ruCost = ruMillions * component("COSMOS_SERVERLESS_PER_MILLION_RU");
     totalMonthly = ruCost;
 
     breakdown.push({
       description: `Cosmos DB serverless (${ruMillions}M RU/month assumed)`,
       unit: "1M RU",
       quantity: ruMillions,
-      unit_price: COSMOS_SERVERLESS_PER_MILLION_RU,
+      unit_price: component("COSMOS_SERVERLESS_PER_MILLION_RU"),
       monthly_cost: ruCost,
     });
 
@@ -161,15 +118,16 @@ export function calculateCosmosDbCost(
     );
   } else {
     const ruS = throughput ?? DEFAULT_COSMOS_PROVISIONED_RU;
-    // Cost = (RU/s / 100) * $0.008/hr * 730 hrs
-    const provisionedCost = (ruS / 100) * COSMOS_PROVISIONED_PER_100_RU_PER_HR * MONTHLY_HOURS;
+
+    const provisionedCost =
+      (ruS / 100) * component("COSMOS_PROVISIONED_PER_100_RU_PER_HR") * MONTHLY_HOURS;
     totalMonthly = provisionedCost;
 
     breakdown.push({
       description: `Cosmos DB provisioned throughput (${ruS} RU/s)`,
       unit: "100 RU/s-Hr",
       quantity: (ruS / 100) * MONTHLY_HOURS,
-      unit_price: COSMOS_PROVISIONED_PER_100_RU_PER_HR,
+      unit_price: component("COSMOS_PROVISIONED_PER_100_RU_PER_HR"),
       monthly_cost: provisionedCost,
     });
 
@@ -182,13 +140,13 @@ export function calculateCosmosDbCost(
 
   // Storage estimate
   const storageGb = resource.attributes.storage_size_gb ?? 1;
-  const storageCost = storageGb * COSMOS_STORAGE_PER_GB;
+  const storageCost = storageGb * component("COSMOS_STORAGE_PER_GB");
   if (storageCost > 0) {
     breakdown.push({
       description: `Cosmos DB storage (${storageGb}GB)`,
       unit: "GB-Mo",
       quantity: storageGb,
-      unit_price: COSMOS_STORAGE_PER_GB,
+      unit_price: component("COSMOS_STORAGE_PER_GB"),
       monthly_cost: storageCost,
     });
     totalMonthly += storageCost;
@@ -210,8 +168,6 @@ export function calculateCosmosDbCost(
 // Azure Function App pricing (Consumption plan)
 // ---------------------------------------------------------------------------
 
-const AZURE_FUNC_PER_MILLION_EXECUTIONS = 0.2;
-const AZURE_FUNC_GB_SECOND_PRICE = 0.000016;
 const DEFAULT_AZURE_FUNC_EXECUTIONS = 1_000_000;
 const DEFAULT_AZURE_FUNC_DURATION_MS = 200;
 const DEFAULT_AZURE_FUNC_MEMORY_MB = 128;
@@ -219,7 +175,6 @@ const DEFAULT_AZURE_FUNC_MEMORY_MB = 128;
 /**
  * Calculates the monthly cost for an Azure Function App (Consumption plan).
  *
- * Cost = $0.20/million executions + $0.000016/GB-second
  */
 export function calculateAzureFunctionCost(
   resource: ParsedResource,
@@ -236,9 +191,9 @@ export function calculateAzureFunctionCost(
   const memoryMb =
     (resource.attributes.memory_size as number | undefined) ?? DEFAULT_AZURE_FUNC_MEMORY_MB;
 
-  const executionCost = (executions / 1_000_000) * AZURE_FUNC_PER_MILLION_EXECUTIONS;
+  const executionCost = (executions / 1_000_000) * component("AZURE_FUNC_PER_MILLION_EXECUTIONS");
   const gbSeconds = executions * (durationMs / 1000) * (memoryMb / 1024);
-  const computeCost = gbSeconds * AZURE_FUNC_GB_SECOND_PRICE;
+  const computeCost = gbSeconds * component("AZURE_FUNC_GB_SECOND_PRICE");
 
   const totalMonthly = executionCost + computeCost;
 
@@ -246,7 +201,7 @@ export function calculateAzureFunctionCost(
     description: `Azure Function executions (${(executions / 1_000_000).toFixed(1)}M/month)`,
     unit: "1M executions",
     quantity: executions / 1_000_000,
-    unit_price: AZURE_FUNC_PER_MILLION_EXECUTIONS,
+    unit_price: component("AZURE_FUNC_PER_MILLION_EXECUTIONS"),
     monthly_cost: executionCost,
   });
 
@@ -254,7 +209,7 @@ export function calculateAzureFunctionCost(
     description: `Azure Function compute (${gbSeconds.toFixed(0)} GB-seconds/month)`,
     unit: "GB-second",
     quantity: gbSeconds,
-    unit_price: AZURE_FUNC_GB_SECOND_PRICE,
+    unit_price: component("AZURE_FUNC_GB_SECOND_PRICE"),
     monthly_cost: computeCost,
   });
 
@@ -275,7 +230,7 @@ export function calculateAzureFunctionCost(
     breakdown,
     confidence: "medium",
     notes,
-    pricingSource: "fallback",
+    pricingSource: "local",
   });
 }
 
@@ -283,8 +238,6 @@ export function calculateAzureFunctionCost(
 // Google Cloud Run pricing
 // ---------------------------------------------------------------------------
 
-const CLOUD_RUN_VCPU_PER_SECOND = 0.000024;
-const CLOUD_RUN_MEMORY_GIB_PER_SECOND = 0.0000025;
 const DEFAULT_CLOUD_RUN_REQUESTS = 1_000_000;
 const DEFAULT_CLOUD_RUN_DURATION_MS = 200;
 const DEFAULT_CLOUD_RUN_VCPUS = 1;
@@ -326,15 +279,14 @@ function parseMemoryLimitGiB(raw: string | undefined): number {
     const n = parseFloat(raw.slice(0, -1));
     return isNaN(n) ? DEFAULT_CLOUD_RUN_MEMORY_GIB : n / 1024;
   }
-  // Assume raw bytes if no suffix
+  // No suffix means bytes.
   const n = parseFloat(raw);
-  return isNaN(n) ? DEFAULT_CLOUD_RUN_MEMORY_GIB : n / 1024 / 1024;
+  return isNaN(n) ? DEFAULT_CLOUD_RUN_MEMORY_GIB : n / 1024 ** 3;
 }
 
 /**
  * Calculates the monthly cost for a Google Cloud Run service.
  *
- * Cost = vCPU-seconds * $0.00002400 + GiB-seconds * $0.00000250
  */
 export function calculateCloudRunCost(
   resource: ParsedResource,
@@ -359,15 +311,15 @@ export function calculateCloudRunCost(
   const cpuSeconds = requestsPerMonth * durationSeconds * vcpus;
   const memGibSeconds = requestsPerMonth * durationSeconds * memoryGib;
 
-  const cpuCost = cpuSeconds * CLOUD_RUN_VCPU_PER_SECOND;
-  const memCost = memGibSeconds * CLOUD_RUN_MEMORY_GIB_PER_SECOND;
+  const cpuCost = cpuSeconds * component("CLOUD_RUN_VCPU_PER_SECOND");
+  const memCost = memGibSeconds * component("CLOUD_RUN_MEMORY_GIB_PER_SECOND");
   const totalMonthly = cpuCost + memCost;
 
   breakdown.push({
     description: `Cloud Run vCPU time (${cpuSeconds.toFixed(0)} vCPU-seconds/month)`,
     unit: "vCPU-second",
     quantity: cpuSeconds,
-    unit_price: CLOUD_RUN_VCPU_PER_SECOND,
+    unit_price: component("CLOUD_RUN_VCPU_PER_SECOND"),
     monthly_cost: cpuCost,
   });
 
@@ -375,7 +327,7 @@ export function calculateCloudRunCost(
     description: `Cloud Run memory time (${memGibSeconds.toFixed(0)} GiB-seconds/month)`,
     unit: "GiB-second",
     quantity: memGibSeconds,
-    unit_price: CLOUD_RUN_MEMORY_GIB_PER_SECOND,
+    unit_price: component("CLOUD_RUN_MEMORY_GIB_PER_SECOND"),
     monthly_cost: memCost,
   });
 
@@ -396,7 +348,7 @@ export function calculateCloudRunCost(
     breakdown,
     confidence: "medium",
     notes,
-    pricingSource: "fallback",
+    pricingSource: "local",
   });
 }
 
@@ -404,16 +356,12 @@ export function calculateCloudRunCost(
 // Google BigQuery pricing
 // ---------------------------------------------------------------------------
 
-const BIGQUERY_QUERY_PER_TB = 5.0;
-const BIGQUERY_STORAGE_PER_GB = 0.02;
 const DEFAULT_BIGQUERY_QUERY_TB = 1;
 const DEFAULT_BIGQUERY_STORAGE_GB = 10;
 
 /**
  * Calculates the monthly cost for a Google BigQuery dataset.
  *
- * On-demand queries: $5/TB
- * Storage: $0.02/GB/month
  */
 export function calculateBigQueryCost(
   resource: ParsedResource,
@@ -427,15 +375,15 @@ export function calculateBigQueryCost(
     (resource.attributes.monthly_query_tb as number | undefined) ?? DEFAULT_BIGQUERY_QUERY_TB;
   const storageGb = resource.attributes.storage_size_gb ?? DEFAULT_BIGQUERY_STORAGE_GB;
 
-  const queryCost = queryTbPerMonth * BIGQUERY_QUERY_PER_TB;
-  const storageCost = storageGb * BIGQUERY_STORAGE_PER_GB;
+  const queryCost = queryTbPerMonth * component("BIGQUERY_QUERY_PER_TB");
+  const storageCost = storageGb * component("BIGQUERY_STORAGE_PER_GB");
   const totalMonthly = queryCost + storageCost;
 
   breakdown.push({
     description: `BigQuery on-demand queries (${queryTbPerMonth}TB/month)`,
     unit: "TB queried",
     quantity: queryTbPerMonth,
-    unit_price: BIGQUERY_QUERY_PER_TB,
+    unit_price: component("BIGQUERY_QUERY_PER_TB"),
     monthly_cost: queryCost,
   });
 
@@ -443,7 +391,7 @@ export function calculateBigQueryCost(
     description: `BigQuery storage (${storageGb}GB)`,
     unit: "GB-Mo",
     quantity: storageGb,
-    unit_price: BIGQUERY_STORAGE_PER_GB,
+    unit_price: component("BIGQUERY_STORAGE_PER_GB"),
     monthly_cost: storageCost,
   });
 
@@ -468,7 +416,7 @@ export function calculateBigQueryCost(
     breakdown,
     confidence: "medium",
     notes,
-    pricingSource: "fallback",
+    pricingSource: "local",
   });
 }
 
@@ -476,8 +424,6 @@ export function calculateBigQueryCost(
 // Google Cloud Functions pricing
 // ---------------------------------------------------------------------------
 
-const GCF_PER_MILLION_INVOCATIONS = 0.4;
-const GCF_GB_SECOND_PRICE = 0.0000025;
 const DEFAULT_GCF_INVOCATIONS = 1_000_000;
 const DEFAULT_GCF_DURATION_MS = 200;
 const DEFAULT_GCF_MEMORY_MB = 256;
@@ -485,7 +431,6 @@ const DEFAULT_GCF_MEMORY_MB = 256;
 /**
  * Calculates the monthly cost for a Google Cloud Function.
  *
- * Cost = $0.40/million invocations + $0.0000025/GB-second
  */
 export function calculateGcpFunctionCost(
   resource: ParsedResource,
@@ -501,16 +446,16 @@ export function calculateGcpFunctionCost(
     (resource.attributes.avg_duration_ms as number | undefined) ?? DEFAULT_GCF_DURATION_MS;
   const memoryMb = (resource.attributes.memory_size as number | undefined) ?? DEFAULT_GCF_MEMORY_MB;
 
-  const invocationCost = (invocations / 1_000_000) * GCF_PER_MILLION_INVOCATIONS;
+  const invocationCost = (invocations / 1_000_000) * component("GCF_PER_MILLION_INVOCATIONS");
   const gbSeconds = invocations * (durationMs / 1000) * (memoryMb / 1024);
-  const computeCost = gbSeconds * GCF_GB_SECOND_PRICE;
+  const computeCost = gbSeconds * component("GCF_GB_SECOND_PRICE");
   const totalMonthly = invocationCost + computeCost;
 
   breakdown.push({
     description: `Cloud Functions invocations (${(invocations / 1_000_000).toFixed(1)}M/month)`,
     unit: "1M invocations",
     quantity: invocations / 1_000_000,
-    unit_price: GCF_PER_MILLION_INVOCATIONS,
+    unit_price: component("GCF_PER_MILLION_INVOCATIONS"),
     monthly_cost: invocationCost,
   });
 
@@ -518,7 +463,7 @@ export function calculateGcpFunctionCost(
     description: `Cloud Functions compute (${gbSeconds.toFixed(0)} GB-seconds/month)`,
     unit: "GB-second",
     quantity: gbSeconds,
-    unit_price: GCF_GB_SECOND_PRICE,
+    unit_price: component("GCF_GB_SECOND_PRICE"),
     monthly_cost: computeCost,
   });
 
@@ -541,6 +486,6 @@ export function calculateGcpFunctionCost(
     breakdown,
     confidence: "medium",
     notes,
-    pricingSource: "fallback",
+    pricingSource: "local",
   });
 }

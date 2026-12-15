@@ -111,7 +111,7 @@ describe("getPricing", () => {
   // Provider variations
   // -------------------------------------------------------------------------
 
-  it("returns a price for a GCP machine type using bundled pricing", async () => {
+  it("returns a price for a GCP machine type using local pricing", async () => {
     const result = (await getPricing(
       {
         provider: "gcp",

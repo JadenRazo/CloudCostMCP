@@ -1,23 +1,12 @@
+import { component } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 
 // ---------------------------------------------------------------------------
-// Static pricing tables (bundled)
+
 // ---------------------------------------------------------------------------
-
-// AWS Route 53: $0.50/hosted zone/month + $0.40 per million queries
-const AWS_ROUTE53_PER_ZONE = 0.5;
-const AWS_ROUTE53_PER_MILLION_QUERIES = 0.4;
-
-// Azure DNS: $0.50/zone/month + $0.40 per million queries
-const AZURE_DNS_PER_ZONE = 0.5;
-const AZURE_DNS_PER_MILLION_QUERIES = 0.4;
-
-// GCP Cloud DNS: $0.20/zone/month + $0.40 per million queries
-const GCP_CLOUD_DNS_PER_ZONE = 0.2;
-const GCP_CLOUD_DNS_PER_MILLION_QUERIES = 0.4;
 
 // Default query volume when not specified in resource attributes
 const DEFAULT_QUERIES_PER_MONTH = 1_000_000;
@@ -54,17 +43,17 @@ export function calculateDnsCost(
   let serviceLabel: string;
 
   if (targetProvider === "aws") {
-    zonePrice = AWS_ROUTE53_PER_ZONE;
-    queryPrice = AWS_ROUTE53_PER_MILLION_QUERIES;
+    zonePrice = component("AWS_ROUTE53_PER_ZONE");
+    queryPrice = component("AWS_ROUTE53_PER_MILLION_QUERIES");
     serviceLabel = "Route 53";
   } else if (targetProvider === "azure") {
-    zonePrice = AZURE_DNS_PER_ZONE;
-    queryPrice = AZURE_DNS_PER_MILLION_QUERIES;
+    zonePrice = component("AZURE_DNS_PER_ZONE");
+    queryPrice = component("AZURE_DNS_PER_MILLION_QUERIES");
     serviceLabel = "Azure DNS";
   } else {
     // gcp
-    zonePrice = GCP_CLOUD_DNS_PER_ZONE;
-    queryPrice = GCP_CLOUD_DNS_PER_MILLION_QUERIES;
+    zonePrice = component("GCP_CLOUD_DNS_PER_ZONE");
+    queryPrice = component("GCP_CLOUD_DNS_PER_MILLION_QUERIES");
     serviceLabel = "Cloud DNS";
   }
 
@@ -98,6 +87,6 @@ export function calculateDnsCost(
     breakdown,
     confidence: hasExplicitQueries ? "high" : "medium",
     notes,
-    pricingSource: "bundled",
+    pricingSource: "local",
   });
 }

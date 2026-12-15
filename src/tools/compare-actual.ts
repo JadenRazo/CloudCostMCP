@@ -1,3 +1,4 @@
+import { requireComplete } from "../pricing/policy.js";
 import { z } from "zod";
 import type { CloudProvider } from "../types/resources.js";
 import type { CloudCostConfig } from "../types/config.js";
@@ -70,7 +71,8 @@ export interface CompareActualResult {
     pct_change: number;
   };
   warnings: string[];
-  /** Freshness of the bundled pricing data that produced these numbers. */
+  /** Freshness of the evidence that produced these numbers. */
+  coverage?: { complete: boolean };
   pricing_metadata?: PricingMetadataBlock;
   /** Present when currency !== USD: the static rate + vintage applied. */
   exchange_rate?: ExchangeRateInfo;
@@ -111,6 +113,7 @@ export async function compareActual(
     targetProvider,
     targetRegion,
   );
+  requireComplete(actualBreakdown, stateInventory.parse_warnings);
   warnings.push(...(actualBreakdown.warnings ?? []));
 
   const actualByResource = actualBreakdown.by_resource.map((r) => ({
@@ -132,7 +135,8 @@ export async function compareActual(
       by_resource: actualByResource,
     },
     warnings: [],
-    pricing_metadata: getPricingMetadata(targetProvider),
+    coverage: { complete: true },
+    pricing_metadata: getPricingMetadata(actualBreakdown),
   };
 
   // -------------------------------------------------------------------------
@@ -153,6 +157,8 @@ export async function compareActual(
       plannedProvider,
       plannedRegion,
     );
+    requireComplete(plannedBreakdown, plannedInventory.parse_warnings);
+    result.pricing_metadata = getPricingMetadata(actualBreakdown, plannedBreakdown);
     warnings.push(...(plannedBreakdown.warnings ?? []));
 
     const plannedByResource = plannedBreakdown.by_resource.map((r) => ({

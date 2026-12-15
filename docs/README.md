@@ -1,3 +1,5 @@
+> Historical 1.x documentation. Pricing, caching, automation and release instructions below are obsolete. See [migration](PRICING_MIGRATION.md) and [pricing policy](PRICING_POLICY.md) before use.
+
 # Documentation
 
 Deep-dive docs for CloudCostMCP. The project [README](../README.md) covers installation, the tool reference, and a 60-second quickstart — this folder is for readers who want more.

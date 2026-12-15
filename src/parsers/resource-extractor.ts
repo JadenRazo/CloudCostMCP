@@ -206,6 +206,7 @@ export function extractResources(
     try {
       provider = detectProvider(resourceType);
     } catch {
+      warnings.push("Unknown provider. Resource skipped: " + resourceType);
       logger.warn("Skipping resource with unknown provider prefix", {
         resourceType,
       });
@@ -213,11 +214,15 @@ export function extractResources(
     }
 
     if (!instances || typeof instances !== "object" || Array.isArray(instances)) {
+      warnings.push("Malformed resource declaration skipped.");
       continue;
     }
 
     for (const [resourceName, blockList] of Object.entries(instances as Record<string, unknown>)) {
-      if (!Array.isArray(blockList) || blockList.length === 0) continue;
+      if (!Array.isArray(blockList) || blockList.length === 0) {
+        warnings.push("Missing resource body. Resource skipped.");
+        continue;
+      }
 
       const rawBlock = blockList[0] as Record<string, unknown>;
       // Substitute variables throughout the entire block before extraction

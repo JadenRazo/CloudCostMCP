@@ -1,3 +1,5 @@
+> Historical 1.x documentation. Pricing, caching, automation and release instructions below are obsolete. See [migration](PRICING_MIGRATION.md) and [pricing policy](PRICING_POLICY.md) before use.
+
 # Cost guardrails for AI agents
 
 `check_cost_budget` is a fast MCP tool designed to be called by an agent _between_ generating IaC and writing it to disk. The agent gets back one of three verdicts:
@@ -62,7 +64,7 @@ The response's `thresholds.source` field reports which step won so the agent can
     "source": "params"
   },
   "reasons": [
-    "total $58423.17/mo exceeds threshold $10000.00/mo"
+    "total [historical figure removed]/mo exceeds threshold [historical figure removed]/mo"
   ],
   "blocking_resources": [
     {
@@ -70,12 +72,12 @@ The response's `thresholds.source` field reports which step won so the agent can
       "resource_type": "aws_instance",
       "monthly_cost": 29211.58,
       "threshold": 5000,
-      "reason": "$29211.58/mo exceeds per-resource limit $5000.00/mo"
+      "reason": "[historical figure removed]/mo exceeds per-resource limit [historical figure removed]/mo"
     },
     { "resource_id": "aws_instance.ml_cluster_node_2", "…": "…" }
   ],
   "warning_resources": [],
-  "summary": "block: $58423.17/mo across 2 resources; total over threshold $10000.00; 2 resources over per-resource limit"
+  "summary": "block: [historical figure removed]/mo across 2 resources; total over threshold [historical figure removed]; 2 resources over per-resource limit"
 }
 ```
 

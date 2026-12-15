@@ -77,7 +77,8 @@ export interface ResourceVerdict {
 
 export interface CheckCostBudgetResult {
   verdict: Verdict;
-  total_monthly: number;
+  total_monthly: number | null;
+  coverage?: import("../types/pricing.js").CostBreakdown["coverage"];
   currency: string;
   resource_count: number;
   thresholds: {
@@ -93,7 +94,7 @@ export interface CheckCostBudgetResult {
   blocking_resources: ResourceVerdict[];
   warning_resources: ResourceVerdict[];
   summary: string;
-  /** Freshness of the bundled pricing data that produced these numbers. */
+  /** Freshness of the evidence that produced these numbers. */
   pricing_metadata?: PricingMetadataBlock;
   /** Present when currency !== USD: the static rate + vintage applied. */
   exchange_rate?: ExchangeRateInfo;
@@ -171,7 +172,7 @@ export async function checkCostBudget(
   if (!resolvedProvider) {
     return {
       verdict: "block",
-      total_monthly: 0,
+      total_monthly: null,
       currency,
       resource_count: inventory.resources.length,
       thresholds,
@@ -189,7 +190,7 @@ export async function checkCostBudget(
     params.region ?? mapRegion(inventory.region, inventory.provider, targetProvider);
 
   // Data-provenance disclosure attached to every verdict computed below.
-  const pricingMetadata = getPricingMetadata(targetProvider);
+
   const exchangeRate = currency !== "USD" ? getExchangeRateInfo(currency) : undefined;
 
   const costEngine = new CostEngine(pricingEngine, config);
@@ -197,12 +198,30 @@ export async function checkCostBudget(
     inventory.resources,
     targetProvider,
     targetRegion,
+    inventory.parse_warnings,
   );
 
   if (currency !== "USD") {
     breakdown = convertBreakdownCurrency(breakdown, currency);
   }
 
+  const pricingMetadata = getPricingMetadata(breakdown);
+  if (!breakdown.coverage?.complete || (inventory.parse_warnings?.length ?? 0) > 0) {
+    return {
+      verdict: "block",
+      error: "incomplete_coverage",
+      currency,
+      thresholds,
+      total_monthly: null,
+      resource_count: inventory.resources.length,
+      reasons: breakdown.warnings,
+      blocking_resources: [],
+      warning_resources: [],
+      summary: "block: incomplete coverage. Resolve parser warnings and supply missing rates.",
+      pricing_metadata: pricingMetadata,
+      coverage: breakdown.coverage,
+    };
+  }
   const totalMonthly = breakdown.total_monthly;
   const resourceCount = breakdown.by_resource.length;
 
@@ -211,7 +230,7 @@ export async function checkCostBudget(
   if (!Number.isFinite(totalMonthly)) {
     return {
       verdict: "block",
-      total_monthly: 0,
+      total_monthly: null,
       currency,
       resource_count: resourceCount,
       thresholds,
@@ -220,6 +239,7 @@ export async function checkCostBudget(
       warning_resources: [],
       summary: "block: non-finite total cost",
       pricing_metadata: pricingMetadata,
+      coverage: breakdown.coverage,
       ...(exchangeRate && { exchange_rate: exchangeRate }),
       error: "non_finite_total",
     };
@@ -242,8 +262,12 @@ export async function checkCostBudget(
       ],
       blocking_resources: [],
       warning_resources: [],
-      summary: `allow: no thresholds configured (${resourceCount} resources, ${formatMoney(totalMonthly, currency)}/mo)`,
+      summary: `allow: no thresholds configured (${resourceCount} resources, ${formatMoney(
+        totalMonthly,
+        currency,
+      )}/mo)`,
       pricing_metadata: pricingMetadata,
+      coverage: breakdown.coverage,
       ...(exchangeRate && { exchange_rate: exchangeRate }),
     };
   }
@@ -257,12 +281,18 @@ export async function checkCostBudget(
 
   if (totalOver) {
     reasons.push(
-      `total ${formatMoney(totalMonthly, currency)}/mo exceeds threshold ${formatMoney(thresholds.max_monthly!, currency)}/mo`,
+      `total ${formatMoney(totalMonthly, currency)}/mo exceeds threshold ${formatMoney(
+        thresholds.max_monthly!,
+        currency,
+      )}/mo`,
     );
   } else if (totalWarn) {
     const pct = Math.round((totalMonthly / thresholds.max_monthly!) * 100);
     reasons.push(
-      `total ${formatMoney(totalMonthly, currency)}/mo is ${pct}% of threshold ${formatMoney(thresholds.max_monthly!, currency)}/mo`,
+      `total ${formatMoney(totalMonthly, currency)}/mo is ${pct}% of threshold ${formatMoney(
+        thresholds.max_monthly!,
+        currency,
+      )}/mo`,
     );
   }
 
@@ -281,7 +311,13 @@ export async function checkCostBudget(
           resource_type: safeType,
           monthly_cost: est.monthly_cost,
           threshold: thresholds.max_per_resource,
-          reason: `${formatMoney(est.monthly_cost, currency)}/mo exceeds per-resource limit ${formatMoney(thresholds.max_per_resource, currency)}/mo`,
+          reason: `${formatMoney(
+            est.monthly_cost,
+            currency,
+          )}/mo exceeds per-resource limit ${formatMoney(
+            thresholds.max_per_resource,
+            currency,
+          )}/mo`,
         });
       } else if (est.monthly_cost >= thresholds.max_per_resource * thresholds.warn_ratio) {
         const pct = Math.round((est.monthly_cost / thresholds.max_per_resource) * 100);
@@ -290,7 +326,13 @@ export async function checkCostBudget(
           resource_type: safeType,
           monthly_cost: est.monthly_cost,
           threshold: thresholds.max_per_resource,
-          reason: `${formatMoney(est.monthly_cost, currency)}/mo is ${pct}% of per-resource limit ${formatMoney(thresholds.max_per_resource, currency)}/mo`,
+          reason: `${formatMoney(
+            est.monthly_cost,
+            currency,
+          )}/mo is ${pct}% of per-resource limit ${formatMoney(
+            thresholds.max_per_resource,
+            currency,
+          )}/mo`,
         });
       }
     }
@@ -306,7 +348,9 @@ export async function checkCostBudget(
 
   // Summary
   const summaryParts: string[] = [
-    `${verdict}: ${formatMoney(totalMonthly, currency)}/mo across ${resourceCount} resource${resourceCount === 1 ? "" : "s"}`,
+    `${verdict}: ${formatMoney(totalMonthly, currency)}/mo across ${resourceCount} resource${
+      resourceCount === 1 ? "" : "s"
+    }`,
   ];
   if (totalOver) {
     summaryParts.push(`total over threshold ${formatMoney(thresholds.max_monthly!, currency)}`);
@@ -333,6 +377,7 @@ export async function checkCostBudget(
     warning_resources: warning,
     summary: summaryParts.join("; "),
     pricing_metadata: pricingMetadata,
+    coverage: breakdown.coverage,
     ...(exchangeRate && { exchange_rate: exchangeRate }),
   };
 }

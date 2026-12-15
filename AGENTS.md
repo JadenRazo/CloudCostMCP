@@ -12,10 +12,10 @@ examples in contributor documentation.
 | Task | Start here |
 | --- | --- |
 | IaC parsing, variables, modules | `src/parsers/index.ts`, `format-detector.ts`, the relevant parser/extractor, `test/unit/parsers/`, `test/fixtures/` |
-| Provider prices and freshness | `src/pricing/pricing-engine.ts`, provider adapters, `src/data/loader.ts`, `src/data/freshness.ts`, `data/*-pricing/metadata.json`, `test/unit/pricing/`, `test/unit/data/` |
+| Provider prices and freshness | `src/pricing/pricing-engine.ts`, provider adapters, `src/data/loader.ts`, `src/data/freshness.ts`, `src/pricing/policy.ts`, `test/unit/pricing/`, `test/unit/data/` |
 | Cost arithmetic and comparisons | `src/calculator/`, `src/mapping/`, `src/types/pricing.ts`, `src/currency.ts`, corresponding unit tests |
 | MCP, CLI and reports | `src/tools/`, `src/schemas/`, `src/server.ts`, `src/cli.ts`, `src/reporting/`, `VERSIONING.md` |
-| Pricing maintenance or release | `scripts/refresh-pricing.ts`, `scripts/check-freshness.ts`, `docs/PRICING_HEALTH.md`, `.github/workflows/` |
+| Pricing maintenance or release | `scripts/verify-package.mjs`, `scripts/installed-smoke.mjs`, `docs/PRICING_POLICY.md`, `.github/workflows/` |
 
 ## Preserve meaning and contracts
 
@@ -23,16 +23,9 @@ examples in contributor documentation.
   count/for_each and module cases when changing extraction. Keep module path
   containment and bounded inputs; consult `test/unit/security/` for those changes.
   Do not describe unresolved or skipped inputs as a complete inventory.
-- AWS/Azure have live and fallback paths; GCP deliberately uses bundled pricing.
-  Preserve source, confidence, notes and freshness disclosures. Keep data vintage
-  (`last_updated`) distinct from refresh verification (`last_verified`); use the
-  shared freshness policy rather than inventing a threshold or relabeling old
-  data as current. Unknown metadata is reported stale.
-- Missing pricing is not proof of zero cost. Preserve low-confidence zero-cost
-  warnings and non-live pricing disclosures. The cost engine currently logs and
-  drops rejected calculations: do not claim complete coverage or an existing
-  fail-closed completeness check. For affected behavior, test missing/stale data
-  and partial failures as well as successful lookups.
+- Review docs/PRICING_POLICY.md before touching prices. No provider datasets, persistent caches or static rate fallbacks. Preserve coverage, freshness, offline tests and the budget block on missing evidence.
+- Prices come from the operator's `CLOUDCOST_RATES_FILE` (`RateBook` in `src/pricing/policy.ts`) and, only when the operator names a provider in `CLOUDCOST_LIVE`, from `src/pricing/live.ts`. `cloudcost` and `cloudcost-mcp` share one `PricingEngine`; the channel argument only adds the MCP consent check. A live lookup is exact or it fails: never widen a match, retry, cache or substitute a rate to make an estimate complete. Add a live lookup only with a synthetic-response test in `test/unit/pricing/live.test.ts` and a row in the migration guide's scope table.
+- Tests use invented rates from `test/helpers/rates.ts`. Do not paste provider prices or responses into fixtures.
 - Trace quantity × unit price through the relevant calculator. Respect hourly
   versus monthly/storage units and configured monthly hours (compute defaults
   to 730); a per-vCPU price is not a whole-instance price. Preserve the estimate
@@ -45,7 +38,7 @@ examples in contributor documentation.
   binaries and documented CLI flags. Preserve JSON text result envelopes and
   `isError` handling in `src/tools/index.ts`, CLI success/failure behavior, and
   stderr logging so MCP stdout remains JSON-RPC. Keep tools read-only with
-  respect to user infrastructure and source files; local pricing caches exist.
+  respect to user infrastructure and source files; legacy pricing caches are ignored.
 
 ## Verify the affected behavior
 
@@ -63,9 +56,8 @@ Choose checks by the change; documentation-only work needs source/path and diff
 checks, not an installation. For code delivery, run `npm run build` before the
 full `npm test` or `npm run test:coverage`: CLI/stdio tests exercise `dist`.
 CI runs lint, formatting, coverage and build across its Node matrix.
-`test/helpers/setup.ts` disables fetch unless `RUN_INTEGRATION=1`; keep ordinary
-tests deterministic. Live smoke/drift tests and calendar freshness belong to
-health/release verification and are not evidence supplied by offline unit tests.
+`test/helpers/setup.ts` disables live fetch. Use synthetic responses to test
+provider behavior and report any live validation separately.
 Report unrun checks explicitly. `npm ci` invokes the build through `prepare`.
 
 ## Delivery
@@ -76,9 +68,4 @@ also explain how the numbers were verified. Docs lead with the useful outcome.
 Use concise `type: concrete change` commits and record breaking changes under
 the versioning contract. Never mark an unrun template check as passed.
 
-A main push runs CI and uploads a build artifact; publishing a GitHub release
-triggers npm publication with provenance and an SBOM release attachment, gated
-by tests, production audit and pricing freshness. Pricing refresh/recovery and
-health workflows can write branches, PRs or issues and dispatch/retry runs.
-Treat those actions and package publication as separate from local verification;
-perform them only within the user's authorized delivery scope.
+A main push uploads the reviewed package. A published release can trigger npm publication with provenance and SBOM. Never trigger remote delivery during local verification.

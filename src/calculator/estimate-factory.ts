@@ -2,6 +2,15 @@ import type { CloudProvider, ParsedResource } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 
 /**
+ * Adds a price's stated assumption to the estimate notes once. Assumptions
+ * describe scope, such as an excluded charge. They never contain a rate.
+ */
+export function noteAssumption(notes: string[], price: { attributes?: Record<string, string> }) {
+  const assumption = price.attributes?.assumption;
+  if (assumption && !notes.includes(assumption)) notes.push(assumption);
+}
+
+/**
  * Rounds a currency amount to two decimal places (cents).
  */
 export function round2(n: number): number {

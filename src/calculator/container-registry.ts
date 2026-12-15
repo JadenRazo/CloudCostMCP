@@ -1,24 +1,14 @@
+import { component } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 
 // ---------------------------------------------------------------------------
-// Static pricing tables (bundled)
+
 // ---------------------------------------------------------------------------
 
-// AWS ECR: $0.10/GB-month for storage
-const AWS_ECR_STORAGE_PRICE_PER_GB = 0.1;
-
 // Azure Container Registry pricing per GB-month by tier
-const AZURE_ACR_STORAGE_PRICE: Record<string, number> = {
-  basic: 0.167,
-  standard: 0.667,
-  premium: 1.667,
-};
-
-// GCP Artifact Registry: $0.10/GB-month for storage
-const GCP_ARTIFACT_REGISTRY_STORAGE_PRICE_PER_GB = 0.1;
 
 // Default storage assumption when no storage_gb attribute is specified
 const DEFAULT_STORAGE_GB = 10;
@@ -56,21 +46,16 @@ export function calculateContainerRegistryCost(
   let tierLabel: string;
 
   if (targetProvider === "aws") {
-    pricePerGb = AWS_ECR_STORAGE_PRICE_PER_GB;
+    pricePerGb = component("AWS_ECR_STORAGE_PRICE_PER_GB");
     tierLabel = "ECR";
   } else if (targetProvider === "azure") {
     const rawSku = resource.attributes.sku ?? "Basic";
     const sku = rawSku.toLowerCase();
-    pricePerGb = AZURE_ACR_STORAGE_PRICE[sku] ?? AZURE_ACR_STORAGE_PRICE["basic"];
+    pricePerGb = component("AZURE_ACR_STORAGE_PRICE:" + sku);
     tierLabel = `ACR ${rawSku}`;
-    if (!AZURE_ACR_STORAGE_PRICE[sku]) {
-      notes.push(
-        `Unknown Azure Container Registry SKU "${rawSku}"; defaulting to Basic tier pricing`,
-      );
-    }
   } else {
     // gcp
-    pricePerGb = GCP_ARTIFACT_REGISTRY_STORAGE_PRICE_PER_GB;
+    pricePerGb = component("GCP_ARTIFACT_REGISTRY_STORAGE_PRICE_PER_GB");
     tierLabel = "Artifact Registry";
   }
 
@@ -94,6 +79,6 @@ export function calculateContainerRegistryCost(
     breakdown,
     confidence: hasExplicitStorage ? "high" : "medium",
     notes,
-    pricingSource: "bundled",
+    pricingSource: "local",
   });
 }

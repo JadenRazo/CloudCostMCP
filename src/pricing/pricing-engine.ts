@@ -1,401 +1,230 @@
 import type { NormalizedPrice } from "../types/pricing.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CloudCostConfig } from "../types/config.js";
-import { PricingCache } from "./cache.js";
-import { AwsBulkLoader } from "./aws/bulk-loader.js";
-import { AwsSpotClient } from "./aws/spot-client.js";
-import { AwsReservedClient, type RiRate } from "./aws/reserved-client.js";
-import { AzureRetailClient } from "./azure/retail-client.js";
-import { GcpBundledLoader } from "./gcp/bundled-loader.js";
+import type { PricingCache } from "./cache.js";
+import { RateBook, Unavailable, record, units, type Evidence, type Service } from "./policy.js";
+import { DATABASE_STORAGE, LiveRequests, bandCost } from "./live.js";
 import { logger } from "../logger.js";
 
-// ---------------------------------------------------------------------------
-// PricingProvider interface
-// ---------------------------------------------------------------------------
-
-/** Default pricing-cache TTL (24h) used when config.cache.ttl_seconds is unset. */
-const DEFAULT_CACHE_TTL_SECONDS = 86400;
-
+const PROVIDERS = ["aws", "azure", "gcp"] as const;
 /**
- * Common interface that all cloud provider pricing implementations must satisfy.
- * Each method returns null when no pricing information is available for the
- * requested combination of parameters.
+ * Services with a live lookup per provider. Everything else, including every
+ * component key not listed here, needs an operator-supplied row.
  */
-export interface PricingProvider {
-  getComputePrice(
-    instanceType: string,
-    region: string,
-    os?: string,
-  ): Promise<NormalizedPrice | null>;
+export const LIVE_SERVICES: Record<CloudProvider, readonly Service[]> = {
+  aws: ["compute", "database", "storage", "load-balancer", "nat-gateway", "kubernetes"],
+  // Azure database meters are priced per vCore or per instance depending on the
+  // series, under names that follow no single rule, so they stay local-only.
+  azure: ["compute", "storage", "load-balancer", "nat-gateway", "kubernetes"],
+  gcp: ["compute"],
+};
+/** Usage components with a live lookup on AWS and Azure. */
+export const LIVE_COMPONENTS = ["EGRESS_GB", "NAT_DATA_GB"] as const;
+export type UsageComponent = (typeof LIVE_COMPONENTS)[number];
 
-  getDatabasePrice(
-    instanceType: string,
-    region: string,
-    engine?: string,
-  ): Promise<NormalizedPrice | null>;
-
-  getStoragePrice(
-    storageType: string,
-    region: string,
-    sizeGb?: number,
-  ): Promise<NormalizedPrice | null>;
-
-  getLoadBalancerPrice(type: string, region: string): Promise<NormalizedPrice | null>;
-
-  getNatGatewayPrice(region: string): Promise<NormalizedPrice | null>;
-
-  getKubernetesPrice(region: string, mode?: string): Promise<NormalizedPrice | null>;
-
-  /**
-   * Optional: return the live spot discount factor (portion of on-demand
-   * price paid) for a given instance in a region. Returns null when the
-   * provider has no live spot data and callers should fall back to static
-   * family-based discount estimates.
-   */
-  getSpotFactor?(instanceType: string, region: string, os?: string): Promise<number | null>;
-
-  /**
-   * Optional: return live reserved-instance / committed-use discount rates
-   * for a given instance/region. Returns null when no live data is
-   * available; callers should fall back to static rates.
-   */
-  getReservedRates?(instanceType: string, region: string, os?: string): Promise<RiRate[] | null>;
+function liveCapable(provider: CloudProvider, service: Service, sku: string) {
+  return service === "component"
+    ? provider !== "gcp" && (LIVE_COMPONENTS as readonly string[]).includes(sku)
+    : LIVE_SERVICES[provider].includes(service);
 }
 
-// ---------------------------------------------------------------------------
-// Provider adapters – thin wrappers that satisfy PricingProvider on top of
-// the underlying loader / client classes.
-// ---------------------------------------------------------------------------
-
-class AwsProvider implements PricingProvider {
-  private loader: AwsBulkLoader;
-  private spotClient: AwsSpotClient;
-  private reservedClient: AwsReservedClient;
-
-  constructor(cache: PricingCache, ttlSeconds?: number) {
-    this.loader = new AwsBulkLoader(cache, ttlSeconds);
-    this.spotClient = new AwsSpotClient(cache, ttlSeconds);
-    this.reservedClient = new AwsReservedClient(cache, ttlSeconds);
-  }
-
-  getSpotFactor(instanceType: string, region: string, os?: string): Promise<number | null> {
-    return this.spotClient.getSpotFactor(
-      instanceType,
-      region,
-      os === "Windows" ? "Windows" : "Linux",
+/**
+ * One pricing policy for the CLI and the MCP server. Operator rows always win.
+ * Live lookups run only for providers named in CLOUDCOST_LIVE, never when
+ * CLOUDCOST_OFFLINE is set, and for MCP only with CLOUDCOST_MCP_DERIVED=true.
+ */
+export class PricingEngine {
+  readonly book = new RateBook();
+  private requests = new LiveRequests();
+  private model: string;
+  private enabled: Set<string>;
+  private channel: "cli" | "mcp";
+  private offline: boolean;
+  constructor(_cache: PricingCache, config: CloudCostConfig, channel: "cli" | "mcp" = "mcp") {
+    this.model = config.pricing.pricing_model;
+    this.channel = channel;
+    const env = process.env;
+    const requested = (env.CLOUDCOST_LIVE ?? "")
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean);
+    const unknown = requested.filter((name) => !(PROVIDERS as readonly string[]).includes(name));
+    // A typo must not silently disable a provider the operator meant to allow.
+    if (unknown.length)
+      logger.warn("Ignoring unknown CLOUDCOST_LIVE entries. Use aws, azure or gcp.", {
+        count: unknown.length,
+      });
+    const offline = (env.CLOUDCOST_OFFLINE ?? "").trim().toLowerCase();
+    this.offline = !["", "0", "false", "no", "off"].includes(offline);
+    // A value that is not understood must not leave lookups on when the
+    // operator meant to forbid them.
+    if (this.offline && !["1", "true", "yes", "on"].includes(offline))
+      logger.warn("Unrecognised CLOUDCOST_OFFLINE value. Staying offline. Use true or false.");
+    this.enabled = new Set(
+      this.offline || (channel === "mcp" && env.CLOUDCOST_MCP_DERIVED !== "true")
+        ? []
+        : requested.filter((name) => (PROVIDERS as readonly string[]).includes(name)),
     );
   }
-
-  getReservedRates(_instanceType: string, _region: string, _os?: string): Promise<RiRate[] | null> {
-    // EC2 reserved rates are intentionally not fetched live: the AmazonEC2
-    // bulk JSON is multi-GB per region and would OOM the process. Callers
-    // (calculateAwsReservedPricingLive) treat null as "use static fallback".
-    return Promise.resolve(null);
+  /** Providers with live lookups allowed in this process. */
+  liveProviders(): string[] {
+    return [...this.enabled].sort();
   }
-
-  getComputePrice(
-    instanceType: string,
-    region: string,
-    os?: string,
-  ): Promise<NormalizedPrice | null> {
-    return this.loader.getComputePrice(instanceType, region, os);
+  private remedy(provider: CloudProvider, service: Service, capable: boolean) {
+    if (!capable) return " Live lookup does not cover this rate.";
+    if (service === "compute" && this.model !== "on-demand")
+      return " Live lookup covers on-demand compute only.";
+    if (this.offline) return " Live lookup is off because CLOUDCOST_OFFLINE is set.";
+    return (
+      " Or allow authorized live lookups with CLOUDCOST_LIVE=" +
+      provider +
+      (this.channel === "mcp" ? " and CLOUDCOST_MCP_DERIVED=true" : "") +
+      " after reading docs/PRICING_POLICY.md."
+    );
   }
-
-  getDatabasePrice(
-    instanceType: string,
-    region: string,
-    engine?: string,
-  ): Promise<NormalizedPrice | null> {
-    return this.loader.getDatabasePrice(instanceType, region, engine);
-  }
-
-  getStoragePrice(
-    storageType: string,
-    region: string,
-    _sizeGb?: number,
-  ): Promise<NormalizedPrice | null> {
-    return this.loader.getStoragePrice(storageType, region);
-  }
-
-  getLoadBalancerPrice(_type: string, region: string): Promise<NormalizedPrice | null> {
-    return this.loader.getLoadBalancerPrice(region);
-  }
-
-  getNatGatewayPrice(region: string): Promise<NormalizedPrice | null> {
-    return this.loader.getNatGatewayPrice(region);
-  }
-
-  getKubernetesPrice(region: string): Promise<NormalizedPrice | null> {
-    return this.loader.getKubernetesPrice(region);
-  }
-}
-
-class AzureProvider implements PricingProvider {
-  private client: AzureRetailClient;
-
-  constructor(cache: PricingCache, ttlSeconds?: number) {
-    this.client = new AzureRetailClient(cache, ttlSeconds);
-  }
-
-  getComputePrice(
-    instanceType: string,
-    region: string,
-    os?: string,
-  ): Promise<NormalizedPrice | null> {
-    return this.client.getComputePrice(instanceType, region, os);
-  }
-
-  getDatabasePrice(
-    instanceType: string,
-    region: string,
-    engine?: string,
-  ): Promise<NormalizedPrice | null> {
-    return this.client.getDatabasePrice(instanceType, region, engine);
-  }
-
-  getStoragePrice(
-    storageType: string,
-    region: string,
-    _sizeGb?: number,
-  ): Promise<NormalizedPrice | null> {
-    return this.client.getStoragePrice(storageType, region);
-  }
-
-  getLoadBalancerPrice(_type: string, region: string): Promise<NormalizedPrice | null> {
-    return this.client.getLoadBalancerPrice(region);
-  }
-
-  getNatGatewayPrice(region: string): Promise<NormalizedPrice | null> {
-    return this.client.getNatGatewayPrice(region);
-  }
-
-  getKubernetesPrice(region: string): Promise<NormalizedPrice | null> {
-    return this.client.getKubernetesPrice(region);
-  }
-
-  /**
-   * Azure-specific: fetch live Spot VM pricing from the Retail API. Exposed
-   * on the provider so the compute calculator can prefer live spot rows
-   * over static discount factors. Returns null when the live API has no
-   * matching spot row. Not part of the base `PricingProvider` interface
-   * because AWS/GCP use different spot channels.
-   */
-  getSpotPrice(vmSize: string, region: string, os?: string): Promise<NormalizedPrice | null> {
-    return this.client.getSpotPrice(vmSize, region, os);
-  }
-
-  /**
-   * Azure-specific: fetch the live Reservation VM hourly rate (1yr / 3yr)
-   * from the Retail API. Returns null when no reservation row matches,
-   * signalling callers to fall back to the static DISCOUNT_RATES table.
-   */
-  getReservationHourlyRate(
-    vmSize: string,
-    region: string,
-    term: "1yr" | "3yr",
-  ): Promise<number | null> {
-    return this.client.getReservationHourlyRate(vmSize, region, term);
-  }
-}
-
-/**
- * GCP pricing is bundled-only, and that is now a deliberate property rather
- * than an accident.
- *
- * This provider used to try the Cloud Billing Catalog API first and fall back
- * to bundled data. That live path could not succeed: the API answers
- * unregistered callers with `403 PERMISSION_DENIED`, and CloudCost ships no
- * credentials by design. Every uncached GCP lookup paid a guaranteed-failing
- * round trip and then served the bundled number anyway.
- *
- * Removing it also removes a landmine. `extractComputePrice` returned the
- * per-vCPU "Instance Core" SKU as the whole-instance price — its own comment
- * called it "a proxy" — and live was preferred over bundled. An `e2-standard-2`
- * would have priced at roughly $0.021/hr against a true $0.067/hr. The 403 was
- * the only thing standing between users and a silent ~3x under-estimate on
- * every machine type, and the smoke test's `0 < price < 10` assertion would
- * have passed it green.
- *
- * Bundled GCP data is refreshed weekly by scripts/refresh-pricing.ts from the
- * gcosts snapshot of the Cloud Billing Catalog. Every response carries
- * `pricing_source: "bundled"` and its vintage.
- */
-class GcpProvider implements PricingProvider {
-  private loader: GcpBundledLoader;
-
-  constructor(_cache: PricingCache, _ttlSeconds?: number) {
-    this.loader = new GcpBundledLoader();
-  }
-
-  getComputePrice(
-    instanceType: string,
-    region: string,
-    _os?: string,
-  ): Promise<NormalizedPrice | null> {
-    return this.loader.getComputePrice(instanceType, region);
-  }
-
-  getDatabasePrice(
-    instanceType: string,
-    region: string,
-    _engine?: string,
-  ): Promise<NormalizedPrice | null> {
-    return this.loader.getDatabasePrice(instanceType, region);
-  }
-
-  getStoragePrice(
-    storageType: string,
-    region: string,
-    _sizeGb?: number,
-  ): Promise<NormalizedPrice | null> {
-    // Persistent disk types (pd-*) live in the Compute Engine service, not
-    // Cloud Storage, and are held in a separate bundled table.
-    if (storageType.startsWith("pd-")) {
-      return this.loader.getDiskPrice(storageType, region);
-    }
-    return this.loader.getStoragePrice(storageType, region);
-  }
-
-  getLoadBalancerPrice(_type: string, region: string): Promise<NormalizedPrice | null> {
-    // Load balancer pricing is fixed/infrastructure — bundled data is accurate.
-    return this.loader.getLoadBalancerPrice(region);
-  }
-
-  getNatGatewayPrice(region: string): Promise<NormalizedPrice | null> {
-    // NAT pricing is fixed/infrastructure — bundled data is accurate.
-    return this.loader.getNatGatewayPrice(region);
-  }
-
-  getKubernetesPrice(region: string, mode?: string): Promise<NormalizedPrice | null> {
-    // GKE control plane pricing is fixed — bundled data is accurate.
-    return this.loader.getKubernetesPrice(region, mode === "autopilot" ? "autopilot" : "standard");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// PricingEngine – unified entry point
-// ---------------------------------------------------------------------------
-
-/**
- * PricingEngine holds one PricingProvider instance per cloud provider and
- * exposes a generic getPrice() method that dispatches to the right backend.
- *
- * The engine is intentionally thin: it does not contain pricing logic itself,
- * only routing and provider lifecycle management.
- */
-type ServicePriceLookup = (
-  provider: PricingProvider,
-  resourceType: string,
-  region: string,
-  attributes: Record<string, string>,
-) => Promise<NormalizedPrice | null>;
-
-/**
- * Maps every accepted service alias to the PricingProvider method that
- * serves it. Built once at module load from an alias-list → lookup table.
- */
-const SERVICE_ALIAS_LOOKUPS: ReadonlyMap<string, ServicePriceLookup> = (() => {
-  const groups: [readonly string[], ServicePriceLookup][] = [
-    [
-      ["compute", "ec2", "vm", "instance", "virtual-machines"],
-      (p, resourceType, region, attributes) =>
-        p.getComputePrice(resourceType, region, attributes.os),
-    ],
-    [
-      ["database", "rds", "sql", "db", "cloud-sql", "azure-database"],
-      (p, resourceType, region, attributes) =>
-        p.getDatabasePrice(resourceType, region, attributes.engine),
-    ],
-    [
-      ["storage", "ebs", "disk", "gcs", "managed-disks", "persistent-disk", "cloud-storage"],
-      (p, resourceType, region, attributes) => {
-        const sizeGb = attributes.size_gb ? parseFloat(attributes.size_gb) : undefined;
-        return p.getStoragePrice(resourceType, region, sizeGb);
-      },
-    ],
-    [
-      ["lb", "load-balancer", "alb", "nlb", "elb", "cloud-load-balancing"],
-      (p, resourceType, region) => p.getLoadBalancerPrice(resourceType, region),
-    ],
-    [
-      ["nat", "nat-gateway", "cloud-nat"],
-      (p, _resourceType, region) => p.getNatGatewayPrice(region),
-    ],
-    [
-      ["k8s", "kubernetes", "eks", "aks", "gke"],
-      (p, _resourceType, region, attributes) => p.getKubernetesPrice(region, attributes.mode),
-    ],
-  ];
-  const map = new Map<string, ServicePriceLookup>();
-  for (const [aliases, lookup] of groups) {
-    for (const alias of aliases) map.set(alias, lookup);
-  }
-  return map;
-})();
-
-export class PricingEngine {
-  private providers: Map<CloudProvider, PricingProvider> = new Map();
-  private readonly config: CloudCostConfig;
-
-  constructor(cache: PricingCache, config: CloudCostConfig) {
-    this.config = config;
-    // Honour the configured cache TTL (CLOUDCOST_CACHE_TTL /
-    // config.cache.ttl_seconds). Falls back to the historical 24h default
-    // when unset so behavior is unchanged for existing deployments.
-    const ttlSeconds = config?.cache?.ttl_seconds ?? DEFAULT_CACHE_TTL_SECONDS;
-    this.providers.set("aws", new AwsProvider(cache, ttlSeconds));
-    this.providers.set("azure", new AzureProvider(cache, ttlSeconds));
-    this.providers.set("gcp", new GcpProvider(cache, ttlSeconds));
-  }
-
-  /**
-   * Return the PricingProvider for a specific cloud provider.
-   * Throws if the provider is not registered (should never happen for the
-   * three known providers).
-   */
-  getProvider(provider: CloudProvider): PricingProvider {
-    const p = this.providers.get(provider);
-    if (!p) {
-      throw new Error(`Unknown cloud provider: ${provider}`);
-    }
-    return p;
-  }
-
-  /**
-   * Generic price lookup that maps service/resourceType strings to the
-   * appropriate method on the underlying PricingProvider.
-   *
-   * Supported service values (case-insensitive):
-   *   compute, ec2, vm, instance        → getComputePrice
-   *   database, rds, sql, db            → getDatabasePrice
-   *   storage, ebs, disk, gcs           → getStoragePrice
-   *   lb, load-balancer, alb, nlb       → getLoadBalancerPrice
-   *   nat, nat-gateway                  → getNatGatewayPrice
-   *   k8s, kubernetes, eks, aks, gke    → getKubernetesPrice
-   */
-  async getPrice(
+  private async lookup(
     provider: CloudProvider,
-    service: string,
-    resourceType: string,
+    service: Service,
+    resource_type: string,
     region: string,
-    attributes: Record<string, string> = {},
-  ): Promise<NormalizedPrice | null> {
-    const p = this.getProvider(provider);
-    const svc = service.toLowerCase();
-
-    logger.debug("PricingEngine.getPrice", {
+    variant = "",
+    options: { live?: boolean; quantity?: number; liveVariant?: string } = {},
+  ): Promise<NormalizedPrice> {
+    if (
+      !resource_type ||
+      !region ||
+      !/^[A-Za-z0-9_.:+/-]{1,180}$/.test(resource_type) ||
+      !/^[a-z0-9-]{1,48}$/.test(region) ||
+      !/^[A-Za-z0-9_.:-]{0,100}$/.test(variant)
+    )
+      throw new Unavailable("Missing SKU or region. Check parsed resources.");
+    const { live = false, quantity, liveVariant } = options;
+    if (quantity !== undefined && !(Number.isFinite(quantity) && quantity >= 0))
+      throw new Unavailable("Invalid quantity. Check parsed resources.");
+    const local = this.book.lookup(provider, region, service, resource_type, variant);
+    let price: number;
+    let evidence: Evidence;
+    let note: string | undefined;
+    let tiered = false;
+    if (local) {
+      ({ price, evidence } = local);
+    } else {
+      // Database storage has a live rate of its own on AWS only.
+      const capable =
+        live &&
+        liveCapable(provider, service, resource_type) &&
+        (liveVariant === undefined || provider === "aws");
+      if (
+        !capable ||
+        !this.enabled.has(provider) ||
+        (service === "compute" && this.model !== "on-demand")
+      )
+        throw new Unavailable(
+          "Supply " +
+            [provider, region, service, resource_type, variant].join("/") +
+            " in CLOUDCOST_RATES_FILE." +
+            this.remedy(provider, service, capable),
+        );
+      const quote = await this.requests.quote({
+        provider,
+        service,
+        sku: resource_type,
+        region,
+        variant: liveVariant ?? variant,
+        quantity,
+      });
+      // A tiered schedule becomes the average unit price for this quantity, so
+      // quantity times unit price is the exact tiered cost.
+      price = quantity ? bandCost(quote.bands, quantity) / quantity : quote.price;
+      tiered = quote.bands.length > 1;
+      note = quote.note;
+      evidence = {
+        source: provider + "-live",
+        as_of: quote.as_of,
+        retrieved_at: new Date().toISOString(),
+      };
+      record(evidence);
+    }
+    return {
       provider,
       service,
-      resourceType,
+      resource_type,
       region,
-    });
-
-    const lookup = SERVICE_ALIAS_LOOKUPS.get(svc);
-    if (lookup) {
-      return lookup(p, resourceType, region, attributes);
+      unit: units[service],
+      price_per_unit: price,
+      currency: "USD",
+      effective_date: evidence.as_of ?? undefined,
+      attributes: {
+        pricing_source: evidence.source,
+        retrieved_at: evidence.retrieved_at,
+        ...(note ? { assumption: note } : {}),
+        ...(tiered ? { tiered: "true" } : {}),
+      },
+    };
+  }
+  getProvider(provider: CloudProvider) {
+    return {
+      getComputePrice: (sku: string, region: string, os = "Linux") => {
+        const platform = os.toLowerCase();
+        if (!/^[a-z0-9_.-]{1,48}$/.test(platform)) throw new Unavailable("Check OS variant.");
+        const variant =
+          this.model === "on-demand"
+            ? platform === "linux"
+              ? ""
+              : platform
+            : platform + ":" + this.model;
+        return this.lookup(provider, "compute", sku, region, variant, { live: true });
+      },
+      getDatabasePrice: (sku: string, region: string, engine = "MySQL") =>
+        this.lookup(provider, "database", sku, region, engine, { live: true }),
+      /**
+       * Pass the size so tiered and size-stepped storage is priced correctly. For
+       * a database's storage, name the engine: an operator row is still the plain
+       * storage row, and a live lookup asks for the database storage rate.
+       */
+      getStoragePrice: (
+        sku: string,
+        region: string,
+        sizeGb?: number,
+        use?: { database: string },
+      ) => {
+        // An engine name that cannot be sent is one no live lookup covers.
+        const engine =
+          use && /^[A-Za-z0-9_.-]{1,48}$/.test(use.database)
+            ? use.database.toLowerCase()
+            : "unrecognised";
+        return this.lookup(provider, "storage", sku, region, "", {
+          live: true,
+          quantity: sizeGb,
+          liveVariant: use ? DATABASE_STORAGE + engine : undefined,
+        });
+      },
+      getLoadBalancerPrice: (sku: string, region: string) =>
+        this.lookup(provider, "load-balancer", sku, region, "", { live: true }),
+      getNatGatewayPrice: (region: string) =>
+        this.lookup(provider, "nat-gateway", "nat", region, "", { live: true }),
+      getKubernetesPrice: (region: string, mode = "standard") =>
+        this.lookup(provider, "kubernetes", mode, region, "", { live: true }),
+      /** Per-GB usage rate for a quantity. An operator component row wins. */
+      getUsagePrice: (key: UsageComponent, region: string, quantityGb: number) =>
+        this.lookup(provider, "component", key, region, "", { live: true, quantity: quantityGb }),
+    };
+  }
+  // A direct rate lookup may return only operator-supplied values.
+  async getPrice(provider: CloudProvider, service: string, sku: string, region: string) {
+    if (!Object.hasOwn(units, service) || service === "component") return null;
+    try {
+      return await this.lookup(
+        provider,
+        service as Service,
+        service === "nat-gateway" ? "nat" : sku,
+        region,
+        service === "database" ? "mysql" : "",
+      );
+    } catch (error) {
+      if (error instanceof Unavailable && error.message.startsWith("Supply ")) return null;
+      throw error;
     }
-
-    logger.warn("PricingEngine: unrecognised service", { service, provider });
-    return null;
   }
 }
+export type PricingProvider = ReturnType<PricingEngine["getProvider"]>;

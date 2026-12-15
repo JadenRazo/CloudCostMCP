@@ -1,3 +1,4 @@
+import { requireComplete } from "../pricing/policy.js";
 import { z } from "zod";
 import type { CloudProvider } from "../types/resources.js";
 import type { CloudCostConfig } from "../types/config.js";
@@ -60,7 +61,8 @@ export interface AnalyzePlanResult {
   };
   resource_diffs: PlanCostResourceDiff[];
   warnings: string[];
-  /** Freshness of the bundled pricing data that produced these numbers. */
+  /** Freshness of the evidence that produced these numbers. */
+  coverage?: { complete: boolean };
   pricing_metadata?: PricingMetadataBlock;
   /** Present when currency !== USD: the static rate + vintage applied. */
   exchange_rate?: ExchangeRateInfo;
@@ -98,6 +100,8 @@ export async function analyzePlan(
       : null,
   ]);
 
+  requireComplete(beforeBreakdown, analysis.before.parse_warnings);
+  requireComplete(afterBreakdown, analysis.after.parse_warnings);
   const currency = params.currency ?? "USD";
   const warnings: string[] = [
     ...analysis.before.parse_warnings,
@@ -152,7 +156,8 @@ export async function analyzePlan(
     summary: analysis.summary,
     resource_diffs: resourceDiffs,
     warnings: [...new Set(warnings)],
-    pricing_metadata: getPricingMetadata(targetProvider),
+    coverage: { complete: true },
+    pricing_metadata: getPricingMetadata(beforeBreakdown, afterBreakdown),
   };
 
   // Apply currency conversion if requested

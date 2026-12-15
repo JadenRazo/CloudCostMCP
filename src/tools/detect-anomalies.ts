@@ -1,3 +1,5 @@
+import { getPricingMetadata, type PricingMetadataBlock } from "../data/loader.js";
+import { requireComplete } from "../pricing/policy.js";
 import { z } from "zod";
 import type { CloudCostConfig } from "../types/config.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
@@ -48,6 +50,8 @@ interface Anomaly {
 }
 
 interface AnomalyResult {
+  coverage?: { complete: boolean };
+  pricing_metadata?: PricingMetadataBlock;
   total_monthly: number;
   anomalies: Anomaly[];
   summary: {
@@ -151,6 +155,7 @@ export async function detectAnomalies(
     targetRegion,
   );
 
+  requireComplete(breakdown, inventory.parse_warnings);
   const totalMonthly = breakdown.total_monthly;
   const byResource = breakdown.by_resource;
   const anomalies: Anomaly[] = [];
@@ -164,14 +169,18 @@ export async function detectAnomalies(
       severity: "high",
       resource: "_total",
       resource_type: "aggregate",
-      message: `Total monthly cost $${totalMonthly.toFixed(2)} exceeds budget of $${params.budget_monthly.toFixed(2)}`,
+      message: `Total monthly cost $${totalMonthly.toFixed(
+        2,
+      )} exceeds budget of $${params.budget_monthly.toFixed(2)}`,
       details: {
         current_cost: totalMonthly,
         threshold: params.budget_monthly,
       },
     });
     recommendations.push(
-      `Total monthly cost exceeds budget by $${(totalMonthly - params.budget_monthly).toFixed(2)}. Consider right-sizing or removing unused resources.`,
+      `Total monthly cost exceeds budget by $${(totalMonthly - params.budget_monthly).toFixed(
+        2,
+      )}. Consider right-sizing or removing unused resources.`,
     );
   }
 
@@ -183,7 +192,9 @@ export async function detectAnomalies(
         severity: "high",
         resource: safeId,
         resource_type: sanitizeForMessage(est.resource_type, 128),
-        message: `Resource ${safeId} costs $${est.monthly_cost.toFixed(2)}/mo, exceeding per-resource budget of $${params.budget_per_resource.toFixed(2)}`,
+        message: `Resource ${safeId} costs $${est.monthly_cost.toFixed(
+          2,
+        )}/mo, exceeding per-resource budget of $${params.budget_per_resource.toFixed(2)}`,
         details: {
           current_cost: est.monthly_cost,
           threshold: params.budget_per_resource,
@@ -211,14 +222,18 @@ export async function detectAnomalies(
         severity: Math.abs(priceChange.change_percent) > 20 ? "high" : "medium",
         resource: safeId,
         resource_type: sanitizeForMessage(est.resource_type, 128),
-        message: `Pricing for ${safeId} has ${direction} by ${Math.abs(priceChange.change_percent).toFixed(1)}%`,
+        message: `Pricing for ${safeId} has ${direction} by ${Math.abs(
+          priceChange.change_percent,
+        ).toFixed(1)}%`,
         details: {
           current_cost: est.monthly_cost,
           price_change_percent: priceChange.change_percent,
         },
       });
       recommendations.push(
-        `Review pricing change for ${safeId} (${Math.abs(priceChange.change_percent).toFixed(1)}% ${direction}). Consider locking in reserved pricing.`,
+        `Review pricing change for ${safeId} (${Math.abs(priceChange.change_percent).toFixed(
+          1,
+        )}% ${direction}). Consider locking in reserved pricing.`,
       );
     }
   }
@@ -235,14 +250,18 @@ export async function detectAnomalies(
           severity: "medium",
           resource: safeId,
           resource_type: sanitizeForMessage(est.resource_type, 128),
-          message: `Resource ${safeId} accounts for ${sharePercent.toFixed(1)}% of total cost (concentration risk)`,
+          message: `Resource ${safeId} accounts for ${sharePercent.toFixed(
+            1,
+          )}% of total cost (concentration risk)`,
           details: {
             current_cost: est.monthly_cost,
             cost_share_percent: sharePercent,
           },
         });
         recommendations.push(
-          `${safeId} dominates total spend at ${sharePercent.toFixed(1)}%. Evaluate whether workload can be distributed or right-sized.`,
+          `${safeId} dominates total spend at ${sharePercent.toFixed(
+            1,
+          )}%. Evaluate whether workload can be distributed or right-sized.`,
         );
       }
     }
@@ -280,6 +299,8 @@ export async function detectAnomalies(
   const low = anomalies.filter((a) => a.severity === "low").length;
 
   return {
+    coverage: { complete: true },
+    pricing_metadata: getPricingMetadata(breakdown),
     total_monthly: totalMonthly,
     anomalies,
     summary: {

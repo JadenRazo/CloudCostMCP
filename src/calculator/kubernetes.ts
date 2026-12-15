@@ -1,9 +1,10 @@
 import type { ParsedResource } from "../types/resources.js";
-import { makeCostEstimate } from "./estimate-factory.js";
+import { makeCostEstimate, noteAssumption } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
 import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { calculateComputeCost } from "./compute.js";
+import { Unavailable } from "../pricing/policy.js";
 
 /**
  * Calculates the monthly cost for a Kubernetes cluster (EKS/AKS/GKE).
@@ -31,19 +32,11 @@ export async function calculateKubernetesCost(
   const k8sPrice = await pricingEngine.getProvider(targetProvider).getKubernetesPrice(targetRegion);
 
   let totalMonthly = 0;
-  let pricingSource: "live" | "fallback" | "bundled" = "fallback";
+  const pricingSource = "local" as const;
 
   if (k8sPrice) {
-    const rawSource = k8sPrice.attributes?.pricing_source;
-    if (rawSource === "bundled") {
-      pricingSource = "bundled";
-    } else if (rawSource === "fallback") {
-      pricingSource = "fallback";
-    } else {
-      pricingSource = "live";
-    }
-
     const controlPlaneCost = k8sPrice.price_per_unit * monthlyHours;
+    noteAssumption(notes, k8sPrice);
     breakdown.push({
       description: `Kubernetes control plane (${monthlyHours}h/month)`,
       unit: "Hrs",
@@ -87,21 +80,26 @@ export async function calculateKubernetesCost(
         monthlyHours,
       );
 
-      if (nodeCostEstimate.monthly_cost > 0) {
-        const nodeGroupCost = nodeCostEstimate.monthly_cost * nodeCount;
-        breakdown.push({
-          description: `${nodeCount}x node (${nodeInstanceType}) compute`,
-          unit: "nodes",
-          quantity: nodeCount,
-          unit_price: nodeCostEstimate.monthly_cost,
-          monthly_cost: nodeGroupCost,
-        });
-        totalMonthly += nodeGroupCost;
-        notes.push(`Node cost estimated for ${nodeCount} nodes of type ${nodeInstanceType}`);
-      }
+      // Sum the unrounded line items: rounding one node to cents first would
+      // multiply the rounding error by the node count.
+      const perNodeCost = nodeCostEstimate.breakdown.reduce(
+        (sum, item) => sum + item.monthly_cost,
+        0,
+      );
+      const nodeGroupCost = perNodeCost * nodeCount;
+      breakdown.push({
+        description: `${nodeCount}x node (${nodeInstanceType}) compute`,
+        unit: "nodes",
+        quantity: nodeCount,
+        unit_price: perNodeCost,
+        monthly_cost: nodeGroupCost,
+      });
+      totalMonthly += nodeGroupCost;
+      for (const note of nodeCostEstimate.notes) if (!notes.includes(note)) notes.push(note);
+      notes.push(`Node cost estimated for ${nodeCount} nodes of type ${nodeInstanceType}`);
     } else {
-      notes.push(
-        `node_count=${nodeCount} specified but no instance_type found; node compute cost excluded`,
+      throw new Unavailable(
+        "Node count set without a node instance type. Add the node type to price the nodes.",
       );
     }
   }

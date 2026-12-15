@@ -1,3 +1,4 @@
+import { component } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -21,18 +22,11 @@ const DEFAULT_DYNAMO_STORAGE_GB = 1;
 // AWS Lambda pricing (us-east-1 on-demand, April 2026)
 // ---------------------------------------------------------------------------
 
-const LAMBDA_REQUEST_PRICE_PER_MILLION = 0.2;
-
 // GB-second pricing varies by architecture
-const LAMBDA_GB_SECOND_PRICE: Record<string, number> = {
-  x86_64: 0.0000166667,
-  arm64: 0.0000133334, // Graviton2 is ~20% cheaper
-};
 
 /**
  * Calculates the monthly cost for an AWS Lambda function.
  *
- * Cost = (invocations / 1M) * $0.20 + GB-seconds * $0.0000166667
  *
  * GB-seconds = invocations * duration_seconds * memory_gb
  */
@@ -65,18 +59,19 @@ export function calculateLambdaCost(
   );
 
   // Request charges
-  const requestCost = (invocationsPerMonth / 1_000_000) * LAMBDA_REQUEST_PRICE_PER_MILLION;
+  const requestCost =
+    (invocationsPerMonth / 1_000_000) * component("LAMBDA_REQUEST_PRICE_PER_MILLION");
   breakdown.push({
     description: `Lambda requests (${(invocationsPerMonth / 1_000_000).toFixed(1)}M/month)`,
     unit: "1M requests",
     quantity: invocationsPerMonth / 1_000_000,
-    unit_price: LAMBDA_REQUEST_PRICE_PER_MILLION,
+    unit_price: component("LAMBDA_REQUEST_PRICE_PER_MILLION"),
     monthly_cost: requestCost,
   });
 
   // Compute charges (GB-seconds)
   const gbSecondsPerMonth = invocationsPerMonth * durationSeconds * memoryGb;
-  const gbSecondPrice = LAMBDA_GB_SECOND_PRICE[architecture] ?? LAMBDA_GB_SECOND_PRICE["x86_64"];
+  const gbSecondPrice = component("LAMBDA_GB_SECOND_PRICE:" + architecture);
   const computeCost = gbSecondsPerMonth * gbSecondPrice;
 
   breakdown.push({
@@ -105,7 +100,7 @@ export function calculateLambdaCost(
     breakdown,
     confidence: "medium",
     notes,
-    pricingSource: "fallback",
+    pricingSource: "local",
   });
 }
 
@@ -113,20 +108,11 @@ export function calculateLambdaCost(
 // AWS DynamoDB pricing
 // ---------------------------------------------------------------------------
 
-const DYNAMO_ON_DEMAND_WRITE_PER_MILLION = 1.25;
-const DYNAMO_ON_DEMAND_READ_PER_MILLION = 0.25;
-const DYNAMO_STORAGE_PER_GB = 0.25;
-
-const DYNAMO_PROVISIONED_WCU_PER_HR = 0.00065;
-const DYNAMO_PROVISIONED_RCU_PER_HR = 0.00013;
-
 const MONTHLY_HOURS = 730;
 
 /**
  * Calculates the monthly cost for an AWS DynamoDB table.
  *
- * On-demand:  WCU $1.25/million + RCU $0.25/million + storage $0.25/GB
- * Provisioned: WCU $0.00065/hr + RCU $0.00013/hr + storage $0.25/GB
  */
 export function calculateDynamoDbCost(
   resource: ParsedResource,
@@ -152,14 +138,16 @@ export function calculateDynamoDbCost(
     const writesMonthly =
       (resource.attributes.monthly_writes as number | undefined) ?? DEFAULT_DYNAMO_WRITES_MONTHLY;
 
-    const writeCost = (writesMonthly / 1_000_000) * DYNAMO_ON_DEMAND_WRITE_PER_MILLION;
-    const readCost = (readsMonthly / 1_000_000) * DYNAMO_ON_DEMAND_READ_PER_MILLION;
+    const writeCost = (writesMonthly / 1_000_000) * component("DYNAMO_ON_DEMAND_WRITE_PER_MILLION");
+    const readCost = (readsMonthly / 1_000_000) * component("DYNAMO_ON_DEMAND_READ_PER_MILLION");
 
     breakdown.push({
-      description: `DynamoDB on-demand writes (${(writesMonthly / 1_000_000).toFixed(1)}M WCU/month)`,
+      description: `DynamoDB on-demand writes (${(writesMonthly / 1_000_000).toFixed(
+        1,
+      )}M WCU/month)`,
       unit: "1M WCU",
       quantity: writesMonthly / 1_000_000,
-      unit_price: DYNAMO_ON_DEMAND_WRITE_PER_MILLION,
+      unit_price: component("DYNAMO_ON_DEMAND_WRITE_PER_MILLION"),
       monthly_cost: writeCost,
     });
 
@@ -167,7 +155,7 @@ export function calculateDynamoDbCost(
       description: `DynamoDB on-demand reads (${(readsMonthly / 1_000_000).toFixed(1)}M RCU/month)`,
       unit: "1M RCU",
       quantity: readsMonthly / 1_000_000,
-      unit_price: DYNAMO_ON_DEMAND_READ_PER_MILLION,
+      unit_price: component("DYNAMO_ON_DEMAND_READ_PER_MILLION"),
       monthly_cost: readCost,
     });
 
@@ -181,14 +169,14 @@ export function calculateDynamoDbCost(
     }
   } else {
     // PROVISIONED
-    const wcuCost = writeCapacity * DYNAMO_PROVISIONED_WCU_PER_HR * MONTHLY_HOURS;
-    const rcuCost = readCapacity * DYNAMO_PROVISIONED_RCU_PER_HR * MONTHLY_HOURS;
+    const wcuCost = writeCapacity * component("DYNAMO_PROVISIONED_WCU_PER_HR") * MONTHLY_HOURS;
+    const rcuCost = readCapacity * component("DYNAMO_PROVISIONED_RCU_PER_HR") * MONTHLY_HOURS;
 
     breakdown.push({
       description: `DynamoDB provisioned write capacity (${writeCapacity} WCU)`,
       unit: "WCU-Hr",
       quantity: writeCapacity * MONTHLY_HOURS,
-      unit_price: DYNAMO_PROVISIONED_WCU_PER_HR,
+      unit_price: component("DYNAMO_PROVISIONED_WCU_PER_HR"),
       monthly_cost: wcuCost,
     });
 
@@ -196,7 +184,7 @@ export function calculateDynamoDbCost(
       description: `DynamoDB provisioned read capacity (${readCapacity} RCU)`,
       unit: "RCU-Hr",
       quantity: readCapacity * MONTHLY_HOURS,
-      unit_price: DYNAMO_PROVISIONED_RCU_PER_HR,
+      unit_price: component("DYNAMO_PROVISIONED_RCU_PER_HR"),
       monthly_cost: rcuCost,
     });
 
@@ -205,12 +193,12 @@ export function calculateDynamoDbCost(
   }
 
   // Storage
-  const storageCost = storageGb * DYNAMO_STORAGE_PER_GB;
+  const storageCost = storageGb * component("DYNAMO_STORAGE_PER_GB");
   breakdown.push({
     description: `DynamoDB storage (${storageGb} GB)`,
     unit: "GB-Mo",
     quantity: storageGb,
-    unit_price: DYNAMO_STORAGE_PER_GB,
+    unit_price: component("DYNAMO_STORAGE_PER_GB"),
     monthly_cost: storageCost,
   });
   totalMonthly += storageCost;
@@ -223,7 +211,7 @@ export function calculateDynamoDbCost(
     breakdown,
     confidence: "medium",
     notes,
-    pricingSource: "fallback",
+    pricingSource: "local",
   });
 }
 
@@ -231,14 +219,9 @@ export function calculateDynamoDbCost(
 // AWS SQS pricing
 // ---------------------------------------------------------------------------
 
-const SQS_STANDARD_PER_MILLION = 0.4;
-const SQS_FIFO_PER_MILLION = 0.5;
-
 /**
  * Calculates the monthly cost for an AWS SQS queue.
  *
- * Standard: $0.40/million requests
- * FIFO:     $0.50/million requests
  */
 export function calculateSqsCost(
   resource: ParsedResource,
@@ -252,12 +235,16 @@ export function calculateSqsCost(
   const messagesPerMonth =
     (resource.attributes.monthly_messages as number | undefined) ?? DEFAULT_SQS_MESSAGES_MONTHLY;
 
-  const pricePerMillion = isFifo ? SQS_FIFO_PER_MILLION : SQS_STANDARD_PER_MILLION;
+  const pricePerMillion = isFifo
+    ? component("SQS_FIFO_PER_MILLION")
+    : component("SQS_STANDARD_PER_MILLION");
   const queueType = isFifo ? "FIFO" : "Standard";
   const totalMonthly = (messagesPerMonth / 1_000_000) * pricePerMillion;
 
   breakdown.push({
-    description: `SQS ${queueType} queue (${(messagesPerMonth / 1_000_000).toFixed(1)}M messages/month)`,
+    description: `SQS ${queueType} queue (${(messagesPerMonth / 1_000_000).toFixed(
+      1,
+    )}M messages/month)`,
     unit: "1M requests",
     quantity: messagesPerMonth / 1_000_000,
     unit_price: pricePerMillion,
@@ -281,6 +268,6 @@ export function calculateSqsCost(
     breakdown,
     confidence: "medium",
     notes,
-    pricingSource: "fallback",
+    pricingSource: "local",
   });
 }

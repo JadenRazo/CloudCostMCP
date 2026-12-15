@@ -1,278 +1,236 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { PricingCache } from "../../../src/pricing/cache.js";
-import { PricingEngine } from "../../../src/pricing/pricing-engine.js";
-import { CostEngine } from "../../../src/calculator/cost-engine.js";
-import { DEFAULT_CONFIG } from "../../../src/types/config.js";
-import { RDS_BASE_PRICES } from "../../../src/pricing/aws/fallback-data.js";
-import { makeResource, tempDbPath } from "../../helpers/factories.js";
+import { describe, expect, it } from "vitest";
+import { parts, rate, rated, resource } from "../../helpers/rates.js";
 
-describe("CostEngine", () => {
-  let dbPath: string;
-  let cache: PricingCache;
-  let pricingEngine: PricingEngine;
-  let engine: CostEngine;
+// Aggregation, coverage, synthetic egress and budget messages. Prices are
+// invented round numbers; see test/helpers/rates.ts.
 
-  beforeEach(() => {
-    dbPath = tempDbPath("cloudcost-engine-test");
-    cache = new PricingCache(dbPath);
-    pricingEngine = new PricingEngine(cache, DEFAULT_CONFIG);
-    engine = new CostEngine(pricingEngine, DEFAULT_CONFIG);
+const rows = [
+  rate("aws", "compute", "t3.large", 5),
+  rate("aws", "storage", "gp3", 7),
+  ...parts("aws", { EGRESS_GB: 0.5 }),
+];
+const web = () =>
+  resource("aws_instance", { instance_type: "t3.large" }, { id: "aws_instance.web", name: "web" });
+const disk = () =>
+  resource(
+    "aws_ebs_volume",
+    { storage_type: "gp3", storage_size_gb: 10 },
+    { id: "aws_ebs_volume.data", name: "data" },
+  );
+
+describe("CostEngine.calculateBreakdown", () => {
+  it("totals resources by service and reports complete coverage", async () => {
+    const breakdown = await rated(rows).cost.calculateBreakdown(
+      [web(), disk()],
+      "aws",
+      "us-east-1",
+    );
+    expect(breakdown.provider).toBe("aws");
+    expect(breakdown.region).toBe("us-east-1");
+    expect(breakdown.currency).toBe("USD");
+    expect(breakdown.pricing_model).toBe("on-demand");
+    expect(breakdown.total_monthly).toBe(3720);
+    expect(breakdown.total_yearly).toBe(44640);
+    expect(breakdown.by_service).toEqual({ compute: 3650, block_storage: 70 });
+    expect(Object.values(breakdown.by_service).reduce((a, b) => a + b, 0)).toBe(
+      breakdown.total_monthly,
+    );
+    expect(breakdown.by_resource.map((r) => r.resource_id)).toEqual([
+      "aws_instance.web",
+      "aws_ebs_volume.data",
+    ]);
+    expect(breakdown.coverage).toEqual({ complete: true, priced: 2, requested: 2, missing: [] });
+    expect(new Date(breakdown.generated_at).toISOString()).toBe(breakdown.generated_at);
+    expect(breakdown.by_resource[0].provenance).toHaveLength(1);
+    expect(breakdown.by_resource[0].provenance![0].source).toBe("local");
   });
 
-  afterEach(() => {
-    cache?.close();
-    const dir = join(dbPath, "..");
-    if (existsSync(dir)) {
-      rmSync(dir, { recursive: true, force: true });
+  it("keeps known subtotals and names every resource it could not price", async () => {
+    const breakdown = await rated(rows).cost.calculateBreakdown(
+      [
+        web(),
+        resource("aws_instance", { instance_type: "m5.large" }, { id: "aws_instance.api" }),
+        resource("aws_unknown_thing", {}, { id: "aws_unknown_thing.x" }),
+      ],
+      "aws",
+      "us-east-1",
+    );
+    expect(breakdown.total_monthly).toBe(3650);
+    expect(breakdown.coverage).toMatchObject({ complete: false, priced: 1, requested: 3 });
+    expect(breakdown.coverage!.missing).toEqual([
+      {
+        resource_id: "aws_instance.api",
+        reason: expect.stringMatching(
+          /^Supply aws\/us-east-1\/compute\/m5\.large\/ in CLOUDCOST_RATES_FILE\./,
+        ),
+      },
+      {
+        resource_id: "aws_unknown_thing.x",
+        reason: "Unsupported resource type. Review inventory before estimating.",
+      },
+    ]);
+    expect(breakdown.warnings[0]).toBe("Synthetic egress excluded by configuration.");
+    expect(breakdown.warnings[1]).toBe(
+      "Incomplete coverage. Amounts are known subtotals only. Review missing rates and parser warnings.",
+    );
+    expect(breakdown.warnings).toContain(
+      "aws_unknown_thing.x: Unsupported resource type. Review inventory before estimating.",
+    );
+  });
+
+  it("is incomplete for an empty inventory and when the parser warned", async () => {
+    const empty = await rated(rows).cost.calculateBreakdown([], "aws", "us-east-1");
+    expect(empty.total_monthly).toBe(0);
+    expect(empty.by_resource).toEqual([]);
+    expect(empty.coverage).toEqual({ complete: false, priced: 0, requested: 0, missing: [] });
+    expect(empty.estimated_egress_monthly).toBeUndefined();
+    const warned = await rated(rows).cost.calculateBreakdown([web()], "aws", "us-east-1", [
+      "Unresolved variable var.size",
+    ]);
+    expect(warned.coverage).toMatchObject({
+      complete: false,
+      priced: 1,
+      requested: 1,
+      missing: [],
+    });
+    expect(warned.warnings).toContain("Unresolved variable var.size");
+  });
+
+  it("bounds and cleans resource ids in missing entries", async () => {
+    const breakdown = await rated(rows).cost.calculateBreakdown(
+      [resource("aws_unknown_thing", {}, { id: "x".repeat(300) + "\x07" })],
+      "aws",
+      "us-east-1",
+    );
+    expect(breakdown.coverage!.missing[0].resource_id).toBe("x".repeat(256) + "…");
+  });
+
+  it("refuses to estimate with non-positive monthly hours", async () => {
+    for (const monthly_hours of [0, -1, Number.NaN]) {
+      const breakdown = await rated(rows, { pricing: { monthly_hours } }).cost.calculateBreakdown(
+        [web()],
+        "aws",
+        "us-east-1",
+      );
+      expect(breakdown.coverage!.missing[0].reason).toBe("Set positive monthly hours.");
+      expect(breakdown.total_monthly).toBe(0);
     }
   });
+});
 
-  // -------------------------------------------------------------------------
-  // Compute cost
-  // -------------------------------------------------------------------------
-
-  it("calculates compute cost for t3.large on AWS in us-east-1", async () => {
-    const resource = makeResource({
-      id: "aws-vm-1",
-      type: "aws_instance",
-      name: "web-server",
-      provider: "aws",
-      region: "us-east-1",
-      attributes: { instance_type: "t3.large" },
-    });
-
-    const estimate = await engine.calculateCost(resource, "aws", "us-east-1");
-
-    // t3.large fallback price = $0.0832/hr * 730 h = $60.74/month
-    expect(estimate.monthly_cost).toBeGreaterThan(0);
-    expect(estimate.monthly_cost).toBeCloseTo(0.0832 * 730, 0);
-    expect(estimate.yearly_cost).toBeCloseTo(estimate.monthly_cost * 12, 0);
-    expect(estimate.provider).toBe("aws");
-    expect(estimate.currency).toBe("USD");
-    expect(estimate.breakdown.length).toBeGreaterThan(0);
+describe("synthetic internet egress", () => {
+  it("adds one 100 GB line per provider and region and says how much of the total it is", async () => {
+    const breakdown = await rated(rows, { egress: true }).cost.calculateBreakdown(
+      [web(), disk()],
+      "aws",
+      "us-east-1",
+    );
+    expect(breakdown.by_resource.map((r) => r.resource_id)).toEqual([
+      "aws_instance.web",
+      "aws_ebs_volume.data",
+      "synthetic-data-transfer-aws-us-east-1",
+    ]);
+    expect(breakdown.estimated_egress_monthly).toBe(50);
+    expect(breakdown.total_monthly).toBe(3770);
+    expect(breakdown.by_service.data_transfer).toBe(50);
+    expect(breakdown.coverage).toMatchObject({ complete: true, priced: 3, requested: 3 });
+    expect(breakdown.warnings).toEqual([
+      "total_monthly includes a synthetic estimate of 100 GB/month internet egress ($50.00/mo, USD) — " +
+        "see estimated_egress_monthly. Set CLOUDCOST_INCLUDE_DATA_TRANSFER=false to exclude it.",
+    ]);
   });
 
-  it("applies the configured monthlyHours (730) to compute estimates", async () => {
-    const resource = makeResource({
-      id: "aws-vm-2",
-      type: "aws_instance",
-      name: "app-server",
-      provider: "aws",
-      region: "us-east-1",
-      attributes: { instance_type: "t3.micro" },
-    });
+  it("is left out when disabled, when declared explicitly and when nothing was priced", async () => {
+    const disabled = await rated(rows).cost.calculateBreakdown([web()], "aws", "us-east-1");
+    expect(disabled.by_resource).toHaveLength(1);
+    expect(disabled.estimated_egress_monthly).toBeUndefined();
+    expect(disabled.warnings).toEqual(["Synthetic egress excluded by configuration."]);
 
-    const estimate = await engine.calculateCost(resource, "aws", "us-east-1");
-    // t3.micro = $0.0104/hr; 730 h = $7.59
-    expect(estimate.monthly_cost).toBeCloseTo(0.0104 * 730, 1);
+    const declared = await rated(rows, { egress: true }).cost.calculateBreakdown(
+      [
+        web(),
+        resource("aws_data_transfer", { monthly_egress_gb: 10 }, { id: "aws_data_transfer.site" }),
+      ],
+      "aws",
+      "us-east-1",
+    );
+    expect(declared.by_resource.map((r) => r.resource_id)).toEqual([
+      "aws_instance.web",
+      "aws_data_transfer.site",
+    ]);
+    expect(declared.estimated_egress_monthly).toBe(5);
+
+    const nothing = await rated(rows, { egress: true }).cost.calculateBreakdown(
+      [resource("aws_instance", { instance_type: "m5.large" })],
+      "aws",
+      "us-east-1",
+    );
+    expect(nothing.by_resource).toEqual([]);
+    expect(nothing.coverage).toMatchObject({ priced: 0, requested: 1 });
   });
 
-  it("cross-provider compute mapping: t3.large AWS -> Azure (Standard_B2ms)", async () => {
-    const resource = makeResource({
-      id: "aws-vm-3",
-      type: "aws_instance",
-      name: "mapped-server",
-      provider: "aws",
-      region: "us-east-1",
-      attributes: { instance_type: "t3.large" },
-    });
-
-    const estimate = await engine.calculateCost(resource, "azure", "eastus");
-
-    expect(estimate.provider).toBe("azure");
-    expect(estimate.monthly_cost).toBeGreaterThan(0);
-    // The breakdown must include at least the compute line item.
-    expect(estimate.breakdown.length).toBeGreaterThan(0);
+  it("makes the estimate incomplete, not cheaper, when the egress rate is absent", async () => {
+    const breakdown = await rated([rate("aws", "compute", "t3.large", 5)], {
+      egress: true,
+    }).cost.calculateBreakdown([web()], "aws", "us-east-1");
+    expect(breakdown.total_monthly).toBe(3650);
+    expect(breakdown.coverage).toMatchObject({ complete: false, priced: 1, requested: 2 });
+    expect(breakdown.coverage!.missing[0].resource_id).toBe(
+      "synthetic-data-transfer-aws-us-east-1",
+    );
+    expect(breakdown.coverage!.missing[0].reason).toMatch(
+      /^Supply aws\/us-east-1\/component\/EGRESS_GB\/ in /,
+    );
   });
 
-  it("returns a low-confidence estimate with zero cost for an unsupported resource type", async () => {
-    const resource = makeResource({
-      type: "aws_cloudwatch_metric_alarm",
-      name: "cpu-alarm",
-    });
+  it("counts a zero egress rate as priced", async () => {
+    const breakdown = await rated(
+      [rate("aws", "compute", "t3.large", 5), ...parts("aws", { EGRESS_GB: 0 })],
+      { egress: true },
+    ).cost.calculateBreakdown([web()], "aws", "us-east-1");
+    expect(breakdown.coverage).toMatchObject({ complete: true, priced: 2, requested: 2 });
+    expect(breakdown.total_monthly).toBe(3650);
+    expect(breakdown.estimated_egress_monthly).toBeUndefined();
+  });
+});
 
-    const estimate = await engine.calculateCost(resource, "aws", "us-east-1");
+describe("budget warnings", () => {
+  const run = async (
+    budget: { monthly_limit?: number; per_resource_limit?: number; warn_percentage?: number },
+    resources = [web()],
+  ) =>
+    (await rated(rows, { budget }).cost.calculateBreakdown(resources, "aws", "us-east-1"))
+      .budget_warnings;
 
-    expect(estimate.monthly_cost).toBe(0);
-    expect(estimate.confidence).toBe("low");
-    expect(estimate.notes.length).toBeGreaterThan(0);
+  it("reports a breached monthly limit with the overage", async () => {
+    expect(await run({ monthly_limit: 3000 })).toEqual([
+      "BUDGET EXCEEDED: Monthly cost $3650 exceeds limit of $3000 by $650 (122%)",
+    ]);
   });
 
-  // -------------------------------------------------------------------------
-  // Database cost
-  // -------------------------------------------------------------------------
-
-  it("calculates database cost for a db.t3.medium RDS instance", async () => {
-    const resource = makeResource({
-      id: "db-1",
-      type: "aws_db_instance",
-      name: "main-db",
-      provider: "aws",
-      region: "us-east-1",
-      attributes: {
-        instance_class: "db.t3.medium",
-        engine: "mysql",
-        allocated_storage: 100,
-      },
-    });
-
-    const estimate = await engine.calculateCost(resource, "aws", "us-east-1");
-
-    // Drive the expected cost off the live fallback table so the weekly
-    // pricing refresh script's output does not break this assertion.
-    expect(estimate.monthly_cost).toBeGreaterThan(0);
-    const instanceCost = RDS_BASE_PRICES["db.t3.medium"]! * 730;
-    const storageCost = 100 * 0.08;
-    expect(estimate.monthly_cost).toBeCloseTo(instanceCost + storageCost, 0);
+  it("warns past the warn percentage and stays quiet below it", async () => {
+    expect(await run({ monthly_limit: 4000 })).toEqual([
+      "BUDGET WARNING: Monthly cost $3650 is at 91% of $4000 limit",
+    ]);
+    expect(await run({ monthly_limit: 4000, warn_percentage: 95 })).toBeUndefined();
+    expect(await run({ monthly_limit: 10000, warn_percentage: 80 })).toBeUndefined();
+    expect(await run({ monthly_limit: 3650, warn_percentage: 100 })).toBeUndefined();
+    expect(await run({})).toBeUndefined();
   });
 
-  it("doubles instance cost for multi-AZ RDS", async () => {
-    const singleAz = makeResource({
-      id: "db-single",
-      type: "aws_db_instance",
-      name: "single-az-db",
-      provider: "aws",
-      region: "us-east-1",
-      attributes: {
-        instance_class: "db.t3.medium",
-        engine: "mysql",
-        allocated_storage: 0,
-        multi_az: false,
-      },
-    });
-
-    const multiAz = makeResource({
-      id: "db-multi",
-      type: "aws_db_instance",
-      name: "multi-az-db",
-      provider: "aws",
-      region: "us-east-1",
-      attributes: {
-        instance_class: "db.t3.medium",
-        engine: "mysql",
-        allocated_storage: 0,
-        multi_az: true,
-      },
-    });
-
-    const singleEstimate = await engine.calculateCost(singleAz, "aws", "us-east-1");
-    const multiEstimate = await engine.calculateCost(multiAz, "aws", "us-east-1");
-
-    // Multi-AZ should cost roughly 2x the single-AZ instance cost.
-    expect(multiEstimate.monthly_cost).toBeCloseTo(singleEstimate.monthly_cost * 2, 0);
+  it("names each resource over the per-resource limit", async () => {
+    expect(await run({ per_resource_limit: 1000 }, [web(), disk()])).toEqual([
+      "RESOURCE OVER BUDGET: aws_instance.web costs $3650/month, exceeds per-resource limit of $1000",
+    ]);
   });
 
-  // -------------------------------------------------------------------------
-  // Storage cost
-  // -------------------------------------------------------------------------
-
-  it("calculates EBS block storage cost (gp3, 100 GB)", async () => {
-    const resource = makeResource({
-      id: "ebs-1",
-      type: "aws_ebs_volume",
-      name: "data-volume",
-      provider: "aws",
-      region: "us-east-1",
-      attributes: {
-        storage_type: "gp3",
-        storage_size_gb: 100,
-      },
-    });
-
-    const estimate = await engine.calculateCost(resource, "aws", "us-east-1");
-
-    // gp3 = $0.08/GB-Mo * 100 GB = $8.00/month
-    expect(estimate.monthly_cost).toBeCloseTo(0.08 * 100, 1);
-    expect(estimate.breakdown[0].unit).toBe("GB-Mo");
-  });
-
-  it("calculates S3 object storage cost using default size assumption when unspecified", async () => {
-    const resource = makeResource({
-      id: "s3-1",
-      type: "aws_s3_bucket",
-      name: "my-bucket",
-      provider: "aws",
-      region: "us-east-1",
-      attributes: {},
-    });
-
-    const estimate = await engine.calculateCost(resource, "aws", "us-east-1");
-
-    // Should produce a non-zero estimate using the 100 GB default assumption.
-    expect(estimate.monthly_cost).toBeGreaterThan(0);
-    expect(estimate.notes.some((n) => n.includes("assuming"))).toBe(true);
-  });
-
-  // -------------------------------------------------------------------------
-  // CostBreakdown aggregation
-  // -------------------------------------------------------------------------
-
-  it("calculateBreakdown aggregates by_service totals correctly", async () => {
-    const resources: ParsedResource[] = [
-      makeResource({
-        id: "vm-1",
-        type: "aws_instance",
-        name: "web",
-        provider: "aws",
-        region: "us-east-1",
-        attributes: { instance_type: "t3.micro" },
-      }),
-      makeResource({
-        id: "vm-2",
-        type: "aws_instance",
-        name: "api",
-        provider: "aws",
-        region: "us-east-1",
-        attributes: { instance_type: "t3.small" },
-      }),
-      makeResource({
-        id: "ebs-1",
-        type: "aws_ebs_volume",
-        name: "disk",
-        provider: "aws",
-        region: "us-east-1",
-        attributes: { storage_type: "gp3", storage_size_gb: 50 },
-      }),
-    ];
-
-    const breakdown = await engine.calculateBreakdown(resources, "aws", "us-east-1");
-
-    expect(breakdown.provider).toBe("aws");
-    // 3 real resources + 1 synthetic data transfer line item
-    expect(breakdown.by_resource).toHaveLength(4);
-    expect(breakdown.total_monthly).toBeGreaterThan(0);
-    // total_yearly is rounded independently; allow up to $0.12 rounding gap.
-    expect(Math.abs(breakdown.total_yearly - breakdown.total_monthly * 12)).toBeLessThan(0.12);
-
-    // The "compute" service bucket should include both VM estimates.
-    expect(breakdown.by_service["compute"]).toBeGreaterThan(0);
-    expect(breakdown.by_service["block_storage"]).toBeGreaterThan(0);
-    // Data transfer service bucket should appear.
-    expect(breakdown.by_service["data_transfer"]).toBeGreaterThan(0);
-
-    // Verify total = sum of by_resource costs (including data transfer).
-    const manualSum = breakdown.by_resource.reduce((sum, e) => sum + e.monthly_cost, 0);
-    expect(breakdown.total_monthly).toBeCloseTo(manualSum, 1);
-  });
-
-  it("calculateBreakdown sets generated_at to a recent ISO timestamp", async () => {
-    const before = Date.now();
-    const breakdown = await engine.calculateBreakdown([], "aws", "us-east-1");
-    const after = Date.now();
-
-    const ts = new Date(breakdown.generated_at).getTime();
-    expect(ts).toBeGreaterThanOrEqual(before);
-    expect(ts).toBeLessThanOrEqual(after);
-  });
-
-  it("calculateBreakdown handles an empty resource list gracefully", async () => {
-    const breakdown = await engine.calculateBreakdown([], "gcp", "us-central1");
-
-    expect(breakdown.total_monthly).toBe(0);
-    expect(breakdown.total_yearly).toBe(0);
-    expect(breakdown.by_resource).toHaveLength(0);
-    expect(breakdown.by_service).toEqual({});
+  it("gives no budget verdict on incomplete coverage", async () => {
+    const breakdown = await rated(rows, { budget: { monthly_limit: 1 } }).cost.calculateBreakdown(
+      [web(), resource("aws_unknown_thing", {})],
+      "aws",
+      "us-east-1",
+    );
+    expect(breakdown.coverage!.complete).toBe(false);
+    expect(breakdown.budget_warnings).toBeUndefined();
   });
 });

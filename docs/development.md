@@ -1,3 +1,5 @@
+> Historical 1.x documentation. Pricing, caching, automation and release instructions below are obsolete. See [migration](PRICING_MIGRATION.md) and [pricing policy](PRICING_POLICY.md) before use.
+
 # Development
 
 Local development reference. See [CONTRIBUTING.md](../CONTRIBUTING.md) for PR guidelines and code style.

@@ -1,66 +1,68 @@
-import { describe, it, expect } from "vitest";
-
-import {
-  FRESH_MAX_AGE_DAYS,
-  AGING_MAX_AGE_DAYS,
-  GATE_MAX_AGE_DAYS,
-  MS_PER_DAY,
-  PRICING_PROVIDERS,
-} from "../../../src/data/freshness.js";
+import { it } from "vitest";
+import assert from "node:assert/strict";
+import { MS_PER_DAY } from "../../../src/data/freshness.js";
 import { getPricingMetadata } from "../../../src/data/loader.js";
+import type { CostBreakdown } from "../../../src/types/pricing.js";
 
-describe("freshness thresholds", () => {
-  // The three numbers used to live in two files with nothing relating them:
-  // loader.ts held 14 and 45, and a heredoc inside ci.yml held its own 21. If
-  // they drift out of order the system starts contradicting itself, and nothing
-  // would have said so.
-  it("orders fresh < gate < aging", () => {
-    expect(FRESH_MAX_AGE_DAYS).toBeLessThan(GATE_MAX_AGE_DAYS);
-    expect(GATE_MAX_AGE_DAYS).toBeLessThan(AGING_MAX_AGE_DAYS);
-  });
+const ago = (days: number) => new Date(Date.now() - days * MS_PER_DAY).toISOString();
+function evidence(source: string, days: number | null, retrievedDaysAgo = 0): CostBreakdown {
+  const as_of = days === null ? null : ago(days);
+  return {
+    by_resource: [{ provenance: [{ source, as_of, retrieved_at: ago(retrievedDaysAgo) }] }],
+  } as CostBreakdown;
+}
 
-  it("keeps the gate inside the window the product calls 'aging'", () => {
-    // A gate stricter than `fresh` fails the build over data the product still
-    // reports as fresh; a gate looser than `aging` lets the product report
-    // "stale" while CI stays green. Either way the two disagree in public.
-    expect(GATE_MAX_AGE_DAYS).toBeGreaterThanOrEqual(FRESH_MAX_AGE_DAYS);
-    expect(GATE_MAX_AGE_DAYS).toBeLessThanOrEqual(AGING_MAX_AGE_DAYS);
-  });
-
-  it("uses the same day length everywhere", () => {
-    expect(MS_PER_DAY).toBe(24 * 60 * 60 * 1000);
-  });
+it("uses the oldest evidence and marks absent and undated evidence stale", () => {
+  assert.equal(MS_PER_DAY, 86_400_000);
+  assert.equal(getPricingMetadata().staleness, "stale");
+  assert.equal(getPricingMetadata().source, "unavailable");
+  const recent = evidence("local", 1);
+  const undated = getPricingMetadata(recent, evidence("aws-live", null));
+  assert.equal(undated.as_of, null);
+  assert.equal(undated.age_days, null);
+  assert.equal(undated.staleness, "stale");
+  for (const [days, state] of [
+    [13, "fresh"],
+    [14, "aging"],
+    [44, "aging"],
+    [45, "stale"],
+  ] as const) {
+    const old = evidence("local", days);
+    const summary = getPricingMetadata(recent, old);
+    assert.equal(summary.source, "local");
+    assert.equal(summary.age_days, days);
+    assert.equal(summary.staleness, state);
+    assert.equal(summary.as_of, old.by_resource[0].provenance![0].as_of);
+    assert.equal(summary.retrieved_at, undefined);
+    // Mixed with a live lookup made now, operator rates still set the age.
+    const mixed = getPricingMetadata(evidence("aws-live", 2), old);
+    assert.equal(mixed.source, "aws-live+local");
+    assert.equal(mixed.age_days, days);
+    assert.equal(mixed.staleness, state);
+  }
 });
 
-describe("getPricingMetadata staleness buckets", () => {
-  const asOf = (daysAgo: number, now: Date) =>
-    new Date(now.getTime() - daysAgo * MS_PER_DAY).toISOString().slice(0, 10);
-
-  it.each(PRICING_PROVIDERS)("reports a usable block for %s", (provider) => {
-    const meta = getPricingMetadata(provider);
-    expect(meta.source).toBeTruthy();
-    expect(["fresh", "aging", "stale"]).toContain(meta.staleness);
-    if (meta.as_of !== null) {
-      expect(meta.age_days).toBeGreaterThanOrEqual(0);
-    }
-  });
-
-  it("classifies each side of both boundaries", () => {
-    // Pinned "now" so the buckets are asserted rather than sampled from the
-    // clock, which is what made the old inline check untestable.
-    const now = new Date("2026-08-15T00:00:00Z");
-    const bucketFor = (daysAgo: number) => {
-      const age = daysAgo;
-      return age < FRESH_MAX_AGE_DAYS ? "fresh" : age < AGING_MAX_AGE_DAYS ? "aging" : "stale";
-    };
-
-    expect(bucketFor(FRESH_MAX_AGE_DAYS - 1)).toBe("fresh");
-    expect(bucketFor(FRESH_MAX_AGE_DAYS)).toBe("aging");
-    expect(bucketFor(AGING_MAX_AGE_DAYS - 1)).toBe("aging");
-    expect(bucketFor(AGING_MAX_AGE_DAYS)).toBe("stale");
-
-    // The helper is exercised too, so a change to the date format is caught.
-    expect(asOf(0, now)).toBe("2026-08-15");
-    expect(asOf(FRESH_MAX_AGE_DAYS, now)).toBe("2026-08-01");
-  });
+it("ages a live lookup from its retrieval and still reports when its price took effect", () => {
+  // A provider's current price can have been in effect for years.
+  const current = getPricingMetadata(evidence("azure-live", 400));
+  assert.equal(current.source, "azure-live");
+  assert.equal(current.age_days, 0);
+  assert.equal(current.staleness, "fresh");
+  assert.equal(Date.parse(current.as_of!) < Date.now() - 399 * MS_PER_DAY, true);
+  assert.equal(Date.now() - Date.parse(current.retrieved_at!) < MS_PER_DAY, true);
+  // A result replayed long after the lookup is as old as the lookup.
+  for (const [days, state] of [
+    [13, "fresh"],
+    [14, "aging"],
+    [45, "stale"],
+  ] as const) {
+    const replayed = getPricingMetadata(evidence("azure-live", 400, days));
+    assert.equal(replayed.age_days, days);
+    assert.equal(replayed.staleness, state);
+  }
+  // The oldest of several live lookups and the oldest effective date are the ones reported.
+  const several = getPricingMetadata(evidence("aws-live", 10, 3), evidence("azure-live", 30, 20));
+  assert.equal(several.age_days, 20);
+  assert.equal(several.staleness, "aging");
+  assert.equal(Math.round((Date.now() - Date.parse(several.as_of!)) / MS_PER_DAY), 30);
 });
