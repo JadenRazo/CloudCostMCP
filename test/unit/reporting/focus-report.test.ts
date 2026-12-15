@@ -122,13 +122,18 @@ describe("generateFocusReport — row generation", () => {
       id: "my-id",
       name: "my-server",
       type: "aws_instance",
-      region: "eu-west-1",
+      region: "us-east-1",
     });
 
     const rows = parseCsv(
       generateFocusReport(
         makeComparison({
-          comparisons: [makeBreakdown({ by_resource: [makeEstimate({ resource_id: "my-id" })] })],
+          comparisons: [
+            makeBreakdown({
+              region: "eu-west-1",
+              by_resource: [makeEstimate({ resource_id: "my-id" })],
+            }),
+          ],
         }),
         [resource],
       ),
@@ -138,6 +143,8 @@ describe("generateFocusReport — row generation", () => {
     expect(row["ResourceId"]).toBe("my-id");
     expect(row["ResourceName"]).toBe("my-server");
     expect(row["ResourceType"]).toBe("aws_instance");
+    // The region the row was priced in, which for another provider's column is
+    // not the region the resource was declared in.
     expect(row["Region"]).toBe("eu-west-1");
   });
 
