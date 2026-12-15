@@ -236,7 +236,7 @@ it("filters exact live VM rows and strips provider unit rates", () =>
       calls++;
       if (String(url).includes("amazonaws.com"))
         return new Response(
-          "SKU,Instance Type,Operating System,TermType,Tenancy,Capacity Status,Product Family,Pre Installed S/W,Unit,Currency,Region Code,Operation,PricePerUnit,EffectiveDate\nsample,t3.micro,Linux,OnDemand,Shared,Used,Compute Instance,NA,Hrs,USD,us-east-1,RunInstances,9,2026-01-01\n",
+          "SKU,Instance Type,Operating System,TermType,Tenancy,Capacity Status,Product Family,Pre Installed S/W,Unit,Currency,Region Code,Operation,PricePerUnit,EffectiveDate,StartingRange,EndingRange\nsample,t3.micro,Linux,OnDemand,Shared,Used,Compute Instance,NA,Hrs,USD,us-east-1,RunInstances,9,2026-01-01,0,Inf\n",
         );
       return Response.json({
         Items: [
@@ -441,8 +441,8 @@ it("routes service calculators through exact regional component rows", () =>
           type === "azurerm_app_service_plan"
             ? { sku: "basic" }
             : type === "aws_db_instance"
-            ? { instance_class: "db.t3.micro" }
-            : {},
+              ? { instance_class: "db.t3.micro" }
+              : {},
       }));
       const result = await new CostEngine(make(rows), DEFAULT_CONFIG).calculateBreakdown(
         resources,

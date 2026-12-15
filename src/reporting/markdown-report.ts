@@ -80,6 +80,7 @@ export function generateMarkdownReport(
         meta.source +
         " as of " +
         (meta.as_of ?? "unknown") +
+        (meta.retrieved_at ? " retrieved " + meta.retrieved_at : "") +
         " (" +
         meta.staleness +
         ")",
@@ -110,10 +111,10 @@ export function generateMarkdownReport(
       !complete || !sourceBreakdown || breakdown.provider === comparison.source_provider
         ? "—"
         : diff < 0
-        ? `${formatAmount(Math.abs(diff))} cheaper`
-        : diff > 0
-        ? `${formatAmount(diff)} more expensive`
-        : "same cost";
+          ? `${formatAmount(Math.abs(diff))} cheaper`
+          : diff > 0
+            ? `${formatAmount(diff)} more expensive`
+            : "same cost";
 
     lines.push(
       `| ${providerLabel(breakdown.provider)} | ${formatAmount(

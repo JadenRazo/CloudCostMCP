@@ -40,6 +40,24 @@ function key(
   return JSON.stringify([provider, region, service, sku, variant.toLowerCase()]);
 }
 const invalid = "Invalid CLOUDCOST_RATES_FILE. Check schema, dates, units and duplicate rows.";
+export const RATES_MAX_AGE_CEILING_DAYS = 365;
+/**
+ * Days after `as_of` at which operator rates stop being used. The default is
+ * the stale boundary. An operator whose rates are fixed for longer, a contract
+ * price for instance, can raise it; the results are still labelled stale.
+ */
+function maxAgeDays(): number {
+  const raw = process.env.CLOUDCOST_RATES_MAX_AGE_DAYS;
+  if (raw === undefined || raw === "") return AGING_MAX_AGE_DAYS;
+  const days = /^\d{1,3}$/.test(raw) ? Number(raw) : NaN;
+  if (!(days >= 1 && days <= RATES_MAX_AGE_CEILING_DAYS))
+    throw new Unavailable(
+      "Invalid CLOUDCOST_RATES_MAX_AGE_DAYS. Use a whole number of days from 1 to " +
+        RATES_MAX_AGE_CEILING_DAYS +
+        ".",
+    );
+  return days;
+}
 export class RateBook {
   private rows = new Map<string, number>();
   private vintage = "";
@@ -115,9 +133,12 @@ export class RateBook {
     if (this.failure) throw new Unavailable(invalid);
     const price = this.rows.get(key(provider, region, service, sku, variant));
     if (price === undefined) return;
-    if (Date.now() - Date.parse(this.vintage) >= AGING_MAX_AGE_DAYS * MS_PER_DAY)
+    const limit = maxAgeDays();
+    if (Date.now() - Date.parse(this.vintage) >= limit * MS_PER_DAY)
       throw new Unavailable(
-        "Local rates expired. Review and refresh CLOUDCOST_RATES_FILE, then restart.",
+        "Local rates expired. Review and refresh CLOUDCOST_RATES_FILE, then restart. Its as_of is " +
+          limit +
+          " or more days old; CLOUDCOST_RATES_MAX_AGE_DAYS sets that limit.",
       );
     const evidence = { source: "local", as_of: this.vintage, retrieved_at: this.loaded };
     record(evidence);

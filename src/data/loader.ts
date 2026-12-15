@@ -164,12 +164,20 @@ export type PricingStaleness = "fresh" | "aging" | "stale";
  * Compact freshness block surfaced in cost-tool responses so consumers know
  * what data vintage produced a number. `staleness` buckets:
  *   fresh: < 14 days, aging: < 45 days, stale: >= 45 days (or unknown age).
+ *
+ * Age is counted from a different date for each kind of evidence. For operator
+ * rates it is the file's `as_of`: the day someone last vouched for them. For a
+ * live lookup it is the retrieval time, because the provider answered with its
+ * current price; `as_of` is then the day that price took effect, which can be
+ * years back for a price that has not changed. The block reports the oldest
+ * `as_of` either way, and `retrieved_at` when any evidence was live.
  */
 export interface PricingMetadataBlock {
   source: string;
   as_of: string | null;
   age_days: number | null;
   staleness: PricingStaleness;
+  retrieved_at?: string;
 }
 
 import { FRESH_MAX_AGE_DAYS, AGING_MAX_AGE_DAYS, MS_PER_DAY } from "./freshness.js";
@@ -178,17 +186,26 @@ import type { CostBreakdown } from "../types/pricing.js";
 export function getPricingMetadata(...parts: (CostBreakdown | null)[]): PricingMetadataBlock {
   const evidence = parts.flatMap((b) => b?.by_resource.flatMap((r) => r.provenance ?? []) ?? []);
   const source = [...new Set(evidence.map((e) => e.source))].join("+") || "unavailable";
-  const dates = evidence.map((e) => Date.parse(e.as_of ?? ""));
-  if (!dates.length || dates.some((n) => !Number.isFinite(n)))
-    return { source, as_of: null, age_days: null, staleness: "stale" };
-  const oldest = dates.reduce((a, b) => Math.min(a, b));
-  const age_days = Math.floor((Date.now() - oldest) / MS_PER_DAY);
+  const effective = evidence.map((e) => Date.parse(e.as_of ?? ""));
+  const live = evidence.filter((e) => e.source !== "local").map((e) => Date.parse(e.retrieved_at));
+  const retrieved_at =
+    live.length && live.every(Number.isFinite)
+      ? { retrieved_at: new Date(Math.min(...live)).toISOString() }
+      : {};
+  // Undated evidence has no vintage to vouch for, wherever it came from.
+  if (!effective.length || [...effective, ...live].some((n) => !Number.isFinite(n)))
+    return { source, as_of: null, age_days: null, staleness: "stale", ...retrieved_at };
+  const vouched = evidence.map((e, index) =>
+    e.source === "local" ? effective[index] : Date.parse(e.retrieved_at),
+  );
+  const age_days = Math.max(0, Math.floor((Date.now() - Math.min(...vouched)) / MS_PER_DAY));
   return {
     source,
-    as_of: new Date(oldest).toISOString(),
+    as_of: new Date(Math.min(...effective)).toISOString(),
     age_days,
     staleness:
       age_days < FRESH_MAX_AGE_DAYS ? "fresh" : age_days < AGING_MAX_AGE_DAYS ? "aging" : "stale",
+    ...retrieved_at,
   };
 }
 

@@ -51,6 +51,7 @@ export function generateCsvReport(
         meta.source +
         " as of " +
         (meta.as_of ?? "unknown") +
+        (meta.retrieved_at ? " retrieved " + meta.retrieved_at : "") +
         " (" +
         meta.staleness +
         ")",
