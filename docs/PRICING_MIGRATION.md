@@ -131,7 +131,9 @@ One live check was made on the same date with no credentials and no rates file, 
 | CLOUDCOST_LIVE=aws with CLOUDCOST_OFFLINE=true | No provider request, exit 2, total null |
 | CLOUDCOST_LIVE=gcp without GCP_PRICING_API_KEY | No provider request, exit 2. The message names the key |
 
-Not tested: Node 20 and Node 22 (CI runs both; neither was run for this check), Windows command shims, GCP live lookups (no key was used), live lookups in other regions, provider rate limits (Azure does not document one for this API) and the GitHub workflows, which run for main and pull requests only.
+On Node 22.23.1, npm ci, npm run check, npm run build and npm test (63 files, 1163 tests) also passed; coverage and package verification were run on Node 24.15.0 only.
+
+Not tested: Node 20 (not installed on the test machine; CI runs it), Windows command shims, GCP live lookups (no key was used), live lookups in other regions, provider rate limits (Azure does not document one for this API) and the GitHub workflows, which run for main and pull requests only.
 
 ## Component keys
 
