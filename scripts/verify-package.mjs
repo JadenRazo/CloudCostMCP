@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, copyFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, copyFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
@@ -29,25 +29,20 @@ const banned =
   /fallback-data|region-price-multipliers|(?:aws|gcp|azure)-pricing\/|SPOT_DISCOUNT_FACTORS|DISCOUNT_RATES|GcpBundledLoader|(?:price_per_unit|unit_price|retailPrice|ratePerGb|pricePerUnit|hourlyPrice|monthlyPrice|price|[A-Z_]+_(?:PER_GB|PER_HOUR|MONTHLY_(?:RATE|PRICE|COST)))["']?\s*[:=]\s*\d|["'](?:[a-z]\d[a-z]*\.\w+|Standard_\w+|[a-z]\d-\w+-\d+)["']\s*:\s*[\d.]|AIza[\w-]{30,}|[?&]key=|GCP_PRICING_API_KEY\s*=\s*["'][^"']+/i;
 try {
   assert(!existsSync("data/gcp-pricing") && !existsSync("scripts/refresh-pricing.ts"));
-  const file = process.argv[2]
-    ? resolve(process.argv[2])
-    : join(
-        temp,
-        JSON.parse(
-          execFileSync(
-            process.execPath,
-            [
-              process.env.npm_execpath,
-              "pack",
-              "--ignore-scripts",
-              "--json",
-              "--pack-destination",
-              temp,
-            ],
-            { encoding: "utf8" },
-          ),
-        )[0].filename,
-      );
+  let file;
+  if (process.argv[2]) file = resolve(process.argv[2]);
+  else {
+    // npm 10 runs the build during pack and prints it ahead of its own report,
+    // so the archive is found in the new directory, not read from npm's output.
+    execFileSync(
+      process.execPath,
+      [process.env.npm_execpath, "pack", "--ignore-scripts", "--pack-destination", temp],
+      { stdio: ["ignore", "inherit", "inherit"] },
+    );
+    const packed = readdirSync(temp).filter((name) => name.endsWith(".tgz"));
+    assert.equal(packed.length, 1, "npm pack must leave exactly one archive");
+    file = join(temp, packed[0]);
+  }
   const tar = (...args) =>
     execFileSync("tar", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
   for (const line of tar("-tvf", file).trim().split(/\r?\n/))
