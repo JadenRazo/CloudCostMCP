@@ -43,7 +43,7 @@ Results label rates fresh for 13 days after as_of, aging from day 14 and stale f
 
 Synthetic internet egress defaults to 100 GB per priced provider and region. Supply EGRESS_GB (USD per GB) or explicitly exclude the assumption with CLOUDCOST_INCLUDE_DATA_TRANSFER=false. A missing egress rate leaves coverage incomplete; an EGRESS_GB of zero is a price and keeps it complete. Fixed services need component rows. See the component list below. Spot and reservation discounts are never guessed.
 
-A VM root disk with a declared size and no declared type is priced at the target provider's general purpose type (gp3, Premium_LRS or pd-ssd) and the resource carries a note saying so. A declared type with no usable size leaves the VM unpriced. Database storage uses the block storage row for its type, with a note.
+A VM root disk with a declared size and no declared type is priced at the target provider's general purpose type (gp3, Premium_LRS or pd-ssd) and the resource carries a note saying so. A declared type with no usable size leaves the VM unpriced. Database storage priced from your rates file uses the storage row for its type, with a note. A live lookup uses the database's own storage rate instead and never the block storage rate.
 
 ## Optional live lookups
 
@@ -56,8 +56,8 @@ For MCP, live derived output additionally requires CLOUDCOST_MCP_DERIVED=true. K
 | Rate | AWS (regional offer CSV) | Azure (Retail Prices API) | GCP (Billing Catalog, own key) |
 | --- | --- | --- | --- |
 | compute | Shared-tenancy on-demand EC2, Linux or Windows, no pre-installed software | Consumption VM meter, Linux or Windows. Spot, Low Priority, promotional and licensed-image meters are excluded | Mapped Linux machines assembled from CPU, RAM, GPU and local SSD components |
-| storage | EBS capacity for gp2, gp3, io1, io2, st1, sc1 and standard. S3 stored capacity for STANDARD, STANDARD_IA, ONEZONE_IA, GLACIER, GLACIER_IR and DEEP_ARCHIVE | Managed disks Premium_LRS, StandardSSD_LRS and Standard_LRS, billed as the smallest disk tier that fits. Block blob Hot, Cool, Cold and Archive with LRS | Local rows only |
-| database | RDS single-AZ instance hours for mysql, postgres and mariadb | Local rows only. Azure database meters are priced per vCore or per instance depending on the series, under names that follow no single rule | Local rows only |
+| storage | EBS capacity for gp2, gp3, io1, io2, st1, sc1 and standard. S3 stored capacity for STANDARD, STANDARD_IA, ONEZONE_IA, GLACIER, GLACIER_IR and DEEP_ARCHIVE | Managed disks Premium_LRS, StandardSSD_LRS and Standard_LRS, billed as the smallest disk tier that fits, which for Standard_LRS is 32 GiB. Block blob Hot, Cool, Cold and Archive with LRS | Local rows only |
+| database | RDS single-AZ instance hours for mysql, postgres and mariadb, and their stored capacity for gp2, gp3, io1, io2 and standard | Local rows only. Azure database meters are priced per vCore or per instance depending on the series, under names that follow no single rule | Local rows only |
 | nat-gateway and NAT_DATA_GB | NAT gateway hours and GB processed | Standard NAT Gateway hours and GB processed, published globally | Local rows only |
 | load-balancer | application, network, gateway and classic hours | Application Gateway Standard v2 fixed cost for application; Standard Load Balancer for other types | Local rows only |
 | kubernetes | EKS standard-support cluster hours | AKS Standard tier uptime SLA hours | Local rows only |
@@ -91,7 +91,7 @@ Freshness is judged differently for the two sources. Local rates age from the fi
 | --- | --- |
 | CLOUDCOST_RATES_FILE | Absolute path to the local rates file. Unset means no local rows. |
 | CLOUDCOST_RATES_MAX_AGE_DAYS | Days after as_of at which local rates stop being used. Whole number 1 to 365, default 45. |
-| CLOUDCOST_OFFLINE | 1, true or yes forbids every provider request, whatever else is set. |
+| CLOUDCOST_OFFLINE | 1, true, yes or on forbids every provider request, whatever else is set. Unset, empty, 0, false, no or off allows the providers named in CLOUDCOST_LIVE. Any other value is treated as offline, with a warning on stderr. |
 | CLOUDCOST_LIVE | Comma-separated aws, azure, gcp. Names the providers that may be asked for missing rates. Unknown names are ignored with a warning on stderr. |
 | CLOUDCOST_MCP_DERIVED | true additionally allows live lookups inside the MCP server. |
 | GCP_PRICING_API_KEY | Your own restricted key, required for gcp live lookups. Never logged; redacted from errors. |
@@ -105,15 +105,15 @@ Freshness is judged differently for the two sources. Local rates age from the fi
 
 ## What was tested
 
-Checked on 2026-12-14 on Linux x64, from `npm ci` against the lockfile. The tests use invented rates and synthetic provider responses and never contact a provider.
+Checked on 2026-12-15 on Linux x64, from `npm ci` against the lockfile. The tests use invented rates and synthetic provider responses and never contact a provider.
 
 | Command | Node 24.15.0 |
 | --- | --- |
 | npm ci | passed |
 | npm run check | passed |
 | npm run build | passed |
-| npm test | 64 files and 1183 tests passed |
-| npm run test:coverage | passed: statements 89.8%, branches 81.48%, functions 92.46%, lines 90.82% |
+| npm test | 63 files and 1163 tests passed |
+| npm run test:coverage | passed: statements 89.81%, branches 81.56%, functions 92.46%, lines 90.81% |
 | npm run verify:package | passed: 27 files reviewed |
 
 `npm run verify:package` packs the archive, scans every file in it, installs it into an empty project and there runs `cloudcost --help`, `cloudcost-mcp`, `npm exec --offline -- cloudcost --help` and an MCP SDK session that initializes, lists the 12 tools and calls one. The test suite also feeds the scanner seeded bad archives (an unapproved file, rate tables in a bundle or a document, a key-like string, a changed mapping, a symlink, a second shebang, a changed command name) and requires each to be refused.
@@ -124,7 +124,7 @@ One live check was made on the same date with no credentials and no rates file, 
 
 | Run | Result |
 | --- | --- |
-| CLOUDCOST_LIVE=aws cloudcost estimate . --provider aws --region us-east-1 --json | Exit 0, coverage complete, 7 of 7 priced, about 15 seconds |
+| CLOUDCOST_LIVE=aws cloudcost estimate . --provider aws --region us-east-1 --json | Exit 0, coverage complete, 7 of 7 priced, under 20 seconds. The database's storage came from the RDS storage rate |
 | CLOUDCOST_LIVE=azure cloudcost estimate . --provider azure --region eastus --json | Exit 2, 6 of 7 priced, total null. The database instance is reported missing with the row to add |
 | estimate_cost over MCP with CLOUDCOST_LIVE=azure and CLOUDCOST_MCP_DERIVED=true | Same coverage and the same null total as the CLI |
 | estimate_cost over MCP with CLOUDCOST_LIVE=azure only | No provider request. Every resource is reported missing with the row to add or the variable to set |
