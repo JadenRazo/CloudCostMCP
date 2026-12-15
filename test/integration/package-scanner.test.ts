@@ -194,12 +194,12 @@ describe.skipIf(!hasTar)("package scanner", () => {
     refused((pkg) => {
       const file = join(pkg, "dist/cli.js");
       writeFileSync(file, "#!/usr/bin/env node\n" + readFileSync(file, "utf8"));
-    }, /AssertionError/);
+    }, /The input did not match the regular expression/);
     refused((pkg) => {
       const file = join(pkg, "package.json");
       const manifest = JSON.parse(readFileSync(file, "utf8"));
       manifest.bin = { cloudcost: "dist/cli.js" };
       writeFileSync(file, JSON.stringify(manifest, null, 2));
-    }, /AssertionError/);
+    }, /Expected values to be (?:loosely|strictly) deep-equal/);
   });
 });

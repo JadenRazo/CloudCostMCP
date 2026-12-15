@@ -32,6 +32,7 @@ const COLUMNS = [
   "Pre Installed S/W",
   "Region Code",
   "Volume API Name",
+  "Volume Type",
   "Database Engine",
   "Deployment Option",
   "Deployment Model",
@@ -175,6 +176,42 @@ const offers: Record<string, string> = {
       usageType: "EUW2-InstanceUsage:db.t3.micro",
       PricePerUnit: "4",
     },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "PostgreSQL",
+      "Deployment Option": "Single-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:GP3-Storage",
+      PricePerUnit: "0.25",
+    },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "Any",
+      "Deployment Option": "Single-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:GP3-Storage",
+      PricePerUnit: "92",
+    },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "PostgreSQL",
+      "Deployment Option": "Multi-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:Multi-AZ-GP3-Storage",
+      PricePerUnit: "91",
+    },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose",
+      "Database Engine": "PostgreSQL",
+      "Deployment Option": "Single-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:GP2-Storage",
+      PricePerUnit: "0.75",
+    },
   ]),
   AWSELB: csv([
     {
@@ -296,6 +333,13 @@ const azureRows: AzureRow[] = [
     meterName: "P10 LRS Disk",
     unitOfMeasure: "1/Month",
     retailPrice: 88,
+  }),
+  azureRow({
+    serviceName: "Storage",
+    productName: "Standard HDD Managed Disks",
+    meterName: "S4 LRS Disk",
+    unitOfMeasure: "1/Month",
+    retailPrice: 8,
   }),
   azureRow({
     serviceName: "Storage",
@@ -521,6 +565,27 @@ describe("AWS offer files", () => {
     );
   });
 
+  it("prices database storage from the engine's own RDS storage row, never the EBS rate", async () => {
+    const aws = engine().getProvider("aws");
+    const use = { database: "postgres" };
+    const gp3 = await aws.getStoragePrice("gp3", "eu-west-2", 20, use);
+    expect(gp3.price_per_unit).toBe(0.25);
+    expect(gp3.attributes.assumption).toMatch(/RDS Single-AZ stored capacity/);
+    expect((await aws.getStoragePrice("gp2", "eu-west-2", 20, use)).price_per_unit).toBe(0.75);
+    // The same storage type without a database is still the EBS volume rate.
+    expect((await aws.getStoragePrice("gp3", "eu-west-2", 20)).price_per_unit).toBe(0.5);
+    await expect(aws.getStoragePrice("st1", "eu-west-2", 20, use)).rejects.toThrow(
+      /does not cover database storage type st1/,
+    );
+    await expect(
+      aws.getStoragePrice("gp3", "eu-west-2", 20, { database: "oracle-ee" }),
+    ).rejects.toThrow(/does not cover database engine oracle-ee/);
+    // No storage row is published for this engine in the fixture.
+    await expect(
+      aws.getStoragePrice("gp3", "eu-west-2", 20, { database: "mysql" }),
+    ).rejects.toThrow(/No exact, unambiguous live rate/);
+  });
+
   it("prices load balancers and the EKS control plane without trust-store, Outposts or extended-support rows", async () => {
     const aws = engine().getProvider("aws");
     expect((await aws.getLoadBalancerPrice("application", "eu-west-2")).price_per_unit).toBe(1);
@@ -555,7 +620,7 @@ describe("AWS offer files", () => {
     offers.AmazonEC2 = ec2;
   });
 
-  it("keeps a published zero as a price and marks an undated row stale rather than fresh", async () => {
+  it("keeps a published zero as a price and reports no effective date for an undated row", async () => {
     offers.AmazonEC2 = csv([vmRow("t3.micro", "0", { EffectiveDate: "" })]);
     const price = await engine().getProvider("aws").getComputePrice("t3.micro", "eu-west-2");
     expect(price.price_per_unit).toBe(0);
@@ -583,6 +648,10 @@ describe("Azure retail prices", () => {
     await expect(azure.getStoragePrice("UltraSSD_LRS", "uksouth", 100)).rejects.toThrow(
       /does not cover/,
     );
+    // Standard HDD has no tier below S4, so a 10 GB disk is billed as 32 GiB.
+    const hdd = await azure.getStoragePrice("Standard_LRS", "uksouth", 10);
+    expect(hdd.price_per_unit * 10).toBeCloseTo(8, 9);
+    expect(hdd.attributes.assumption).toMatch(/S4 \(32 GiB, LRS\)/);
   });
 
   it("applies blob tiers from the general block blob product only", async () => {
@@ -608,6 +677,13 @@ describe("Azure retail prices", () => {
       "Supply azure/uksouth/database/GP_Standard_D2ds_v5/postgres in CLOUDCOST_RATES_FILE." +
         " Live lookup does not cover this rate.",
     );
+    // Nor for its storage: a managed disk rate is not a database storage rate.
+    await expect(
+      azure.getStoragePrice("Premium_LRS", "uksouth", 20, { database: "postgres" }),
+    ).rejects.toThrow(
+      "Supply azure/uksouth/storage/Premium_LRS/ in CLOUDCOST_RATES_FILE." +
+        " Live lookup does not cover this rate.",
+    );
     expect(calls).toHaveLength(0);
   });
 
@@ -618,6 +694,28 @@ describe("Azure retail prices", () => {
     expect(hundred.attributes.assumption).toMatch(/free allowance is not applied/);
     const big = await azure.getUsagePrice("EGRESS_GB", "uksouth", 20100);
     expect(big.price_per_unit * 20100).toBeCloseTo(10100 * 0.5 + 10000 * 0.25, 6);
+  });
+
+  it("refuses an egress schedule with a duplicated tier or with only the free allowance", async () => {
+    const tier = (tierMinimumUnits: number, retailPrice: number) =>
+      azureRow({
+        serviceName: "Bandwidth",
+        productName: "Rtn Preference: MGN",
+        meterName: "Standard Data Transfer Out",
+        unitOfMeasure: "1 GB",
+        tierMinimumUnits,
+        retailPrice,
+      });
+    const egress = () => engine().getProvider("azure").getUsagePrice("EGRESS_GB", "uksouth", 100);
+    const answers = [
+      [tier(0, 0), tier(100, 0.5), tier(100, 0.75), tier(10100, 0.25)],
+      [tier(0, 0), tier(0, 0.5), tier(100, 0.25)],
+      [tier(0, 0)],
+    ];
+    for (const Items of answers) {
+      vi.stubGlobal("fetch", async () => Response.json({ Items }));
+      await expect(egress()).rejects.toThrow(/unambiguous/);
+    }
   });
 
   it("treats a paginated or duplicated answer as ambiguous", async () => {
@@ -722,6 +820,18 @@ describe("live policy", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("treats a CLOUDCOST_OFFLINE value it does not understand as offline", async () => {
+    for (const value of ["1", "yes", "on", " TRUE ", "enabled", "y"]) {
+      vi.stubEnv("CLOUDCOST_OFFLINE", value);
+      expect(engine("aws,azure").liveProviders(), value).toEqual([]);
+    }
+    for (const value of ["", "0", "false", "No", " off "]) {
+      vi.stubEnv("CLOUDCOST_OFFLINE", value);
+      expect(engine("aws").liveProviders(), value).toEqual(["aws"]);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
   it("needs the extra MCP consent before an MCP process may look anything up", async () => {
     const mcp = engine("aws", "mcp");
     await expect(mcp.getProvider("aws").getKubernetesPrice("eu-west-2")).rejects.toThrow(
@@ -792,7 +902,7 @@ describe("estimate with live rates", () => {
     );
     expect(cost).toEqual({
       aws_instance: 2 * 730 + 0.5 * 50,
-      aws_db_instance: 6 * 730 + 0.5 * 20,
+      aws_db_instance: 6 * 730 + 0.25 * 20,
       aws_s3_bucket: 4 * 100,
       aws_nat_gateway: 3 * 730 + 0.125 * 100,
       aws_lb: 1 * 730,
@@ -806,8 +916,13 @@ describe("estimate with live rates", () => {
     expect(breakdown.by_resource.every((r) => r.pricing_source === "live")).toBe(true);
     const egress = breakdown.by_resource.find((r) => r.resource_type === "aws_data_transfer")!;
     expect(egress.notes.join(" ")).toMatch(/100 GB\/month egress.*free allowance is not applied/);
-    // Two passes over the big regional file: first lookups, then root and DB disks.
-    expect(calls.filter((url) => url.includes("AmazonEC2")).length).toBeLessThanOrEqual(2);
+    // At most two passes over the big regional file: first lookups, then the root disk.
+    const passes = calls.filter((url) => url.includes("AmazonEC2")).length;
+    expect(passes).toBeGreaterThanOrEqual(1);
+    expect(passes).toBeLessThanOrEqual(2);
+    const db = breakdown.by_resource.find((r) => r.resource_type === "aws_db_instance")!;
+    expect(db.notes.join(" ")).toMatch(/RDS Single-AZ stored capacity/);
+    expect(db.notes.join(" ")).not.toMatch(/block storage rate/);
   });
 
   it("completes the same inventory on Azure through mapped SKUs", async () => {

@@ -141,21 +141,22 @@ export async function calculateDatabaseCost(
   // Storage cost.
   let storageMonthlyCost = 0;
   if (allocatedStorageGb > 0) {
-    // DB storage is priced at the target provider's block storage rate. With no
-    // declared type, assume general purpose SSD (gp3 or its mapped equivalent).
+    // An operator row for DB storage is the plain storage row for the type. A
+    // live lookup asks for the database storage rate. With no declared type,
+    // assume general purpose SSD (gp3 or its mapped equivalent).
     const declaredType = resource.attributes.storage_type;
     const storageType = declaredType
       ? (mapStorageType(declaredType, resource.provider, targetProvider) ?? declaredType)
       : (mapStorageType("gp3", "aws", targetProvider) ?? "gp3");
-    notes.push(
-      `DB storage priced at the ${storageType} block storage rate; database-specific storage rates are not modeled`,
-    );
-
     const storagePrice = await pricingEngine
       .getProvider(targetProvider)
-      .getStoragePrice(storageType, targetRegion, allocatedStorageGb);
+      .getStoragePrice(storageType, targetRegion, allocatedStorageGb, { database: engine });
 
     if (storagePrice) {
+      if (storagePrice.attributes?.pricing_source === "local")
+        notes.push(
+          `DB storage priced at the ${storageType} block storage rate; database-specific storage rates are not modeled`,
+        );
       storageMonthlyCost = storagePrice.price_per_unit * allocatedStorageGb;
       noteAssumption(notes, storagePrice);
       breakdown.push({

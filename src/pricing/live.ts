@@ -32,6 +32,8 @@ export type LiveRequest = {
 type Tier = { from: number; to?: number; price: number; asOf: string };
 
 const missing = "No exact, unambiguous live rate. Supply this SKU in CLOUDCOST_RATES_FILE.";
+/** Variant prefix that asks for a database's own storage rate, followed by the engine. */
+export const DATABASE_STORAGE = "database:";
 const unsupported = (what: string) =>
   new Unavailable(
     "Live lookup does not cover " + what + ". Supply this row in CLOUDCOST_RATES_FILE.",
@@ -152,6 +154,14 @@ const AWS_OBJECT: Record<string, string> = {
   GLACIER_IR: "TimedStorage-GIR-ByteHrs",
   DEEP_ARCHIVE: "TimedStorage-GDA-ByteHrs",
 };
+// RDS storage: the offer file's volume type and usage type suffix per storage type.
+const AWS_DATABASE_STORAGE: Record<string, [string, string]> = {
+  gp2: ["General Purpose", "RDS:GP2-Storage"],
+  gp3: ["General Purpose-GP3", "RDS:GP3-Storage"],
+  io1: ["Provisioned IOPS", "RDS:PIOPS-Storage"],
+  io2: ["Provisioned IOPS-IO2", "RDS:PIOPS-Storage-IO2"],
+  standard: ["Magnetic", "RDS:StorageUsage"],
+};
 const AWS_ENGINE: Record<string, string> = {
   mysql: "MySQL",
   postgres: "PostgreSQL",
@@ -185,6 +195,31 @@ function awsLookup({ service, sku, region, variant }: LiveRequest): AwsLookup {
           get("unit") === "Hrs" &&
           get("regioncode") === region &&
           /^RunInstances(?::0002)?$/.test(get("operation") ?? ""),
+      },
+    };
+  }
+  if (service === "storage" && variant.startsWith(DATABASE_STORAGE)) {
+    // A database's storage has its own published rate. The EBS rate is never used for it.
+    const name = variant.slice(DATABASE_STORAGE.length);
+    const engine = AWS_ENGINE[name.toLowerCase()];
+    if (!engine) throw unsupported("database engine " + (name || "default"));
+    if (!Object.hasOwn(AWS_DATABASE_STORAGE, sku))
+      throw unsupported("database storage type " + sku);
+    const [volume, suffix] = AWS_DATABASE_STORAGE[sku];
+    const type = usage(suffix);
+    return {
+      offer: "AmazonRDS",
+      want: {
+        needle: suffix,
+        note: "RDS Single-AZ stored capacity for the engine. Provisioned IOPS, throughput and backups are excluded.",
+        test: (get) =>
+          get("productfamily") === "Database Storage" &&
+          get("volumetype") === volume &&
+          get("databaseengine") === engine &&
+          get("deploymentoption") === "Single-AZ" &&
+          get("unit") === "GB-Mo" &&
+          regional(get) &&
+          type.test(get("usagetype") ?? ""),
       },
     };
   }
@@ -435,9 +470,15 @@ function azureLookup({ service, sku, region, variant, quantity }: LiveRequest): 
         /windows/i.test(row.productName) === (os === "windows"),
     };
   }
+  if (service === "storage" && variant.startsWith(DATABASE_STORAGE))
+    throw unsupported("azure database storage");
   if (service === "storage" && Object.hasOwn(AZURE_DISK, sku)) {
     const size = quantity ?? 0;
-    const step = AZURE_DISK_STEPS.find(([gib]) => size > 0 && size <= gib);
+    // Standard HDD disks start at S4 (32 GiB). The SSD families start at tier 1.
+    const smallest = sku === "Standard_LRS" ? 4 : 1;
+    const step = AZURE_DISK_STEPS.find(
+      ([gib, tier]) => size > 0 && size <= gib && tier >= smallest,
+    );
     if (!step) throw unsupported("a managed disk without a size from 1 to 32767 GiB");
     const [letter, product] = AZURE_DISK[sku];
     const meter = letter + step[1] + " LRS Disk";
@@ -507,9 +548,10 @@ function azureLookup({ service, sku, region, variant, quantity }: LiveRequest): 
       // the first paid rate so both providers are estimated the same way.
       adjust: (tiers) => {
         const sorted = [...tiers].sort((a, b) => a.from - b.from);
-        return sorted.length > 1 && sorted[0].from === 0 && sorted[0].price === 0
-          ? [{ ...sorted[1], from: 0 }, ...sorted.slice(2)]
-          : sorted;
+        if (!sorted.length || sorted[0].from !== 0 || sorted[0].price !== 0) return sorted;
+        // Only the free allowance was published, so there is no paid rate to charge.
+        if (sorted.length < 2) throw new Unavailable(missing);
+        return [{ ...sorted[1], from: 0 }, ...sorted.slice(2)];
       },
     };
   throw unsupported("azure " + service + " " + sku);
@@ -545,7 +587,10 @@ async function azure(req: LiveRequest, signal: AbortSignal) {
       asOf: row.effectiveStartDate,
     });
   }
-  return schedule(lookup.adjust ? lookup.adjust(tiers) : tiers, lookup.note);
+  if (!lookup.adjust) return schedule(tiers, lookup.note);
+  // Check the published rows first, so an adjustment cannot drop a duplicate unseen.
+  schedule(tiers);
+  return schedule(lookup.adjust(tiers), lookup.note);
 }
 
 async function gcp({ service, sku, region, variant }: LiveRequest, signal: AbortSignal) {

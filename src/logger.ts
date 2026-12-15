@@ -36,5 +36,8 @@ export const logger = {
 
 export function redact(value: string) {
   const secret = process.env.GCP_PRICING_API_KEY;
-  return secret ? value.replaceAll(secret, "[redacted]") : value;
+  // The key is sent trimmed, so redact that form as well as the raw value.
+  const trimmed = secret?.trim();
+  if (!secret || !trimmed) return value;
+  return value.replaceAll(secret, "[redacted]").replaceAll(trimmed, "[redacted]");
 }
