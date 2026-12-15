@@ -80,7 +80,7 @@ Before a tool or field is removed in a future major, it will be marked deprecate
 
 - The latest minor line receives security and bug fixes.
 - The previous minor line receives security fixes only, for 6 months after the next minor is released.
-- CVE reports: see [`SECURITY.md`](./SECURITY.md).
+- CVE reports: see [`SECURITY.md`](https://github.com/JadenRazo/CloudCostMCP/blob/main/SECURITY.md).
 
 ## Migration notes
 

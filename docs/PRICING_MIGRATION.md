@@ -72,7 +72,8 @@ Assumptions a live rate carries, each stated in the resource's notes where it ap
 - Tiered rates are applied to the declared quantity. The effective per-unit rate is the tiered cost divided by the quantity.
 - Azure managed disks are billed at the provisioned tier size, not the declared size.
 - A Multi-AZ database instance is charged at twice the Single-AZ instance rate. Its storage on AWS is read from the Multi-AZ storage row. With a rates file, storage is charged once at the supplied rate, because a row carries no Multi-AZ rate.
-- A database with no declared engine is priced as MySQL.
+- A database with no declared engine is priced as MySQL, and one with no declared storage type as gp3 or its mapped equivalent.
+- multi_az is read as written: true, false, 1 or 0. Any other value leaves the database unpriced.
 - In a rates file, a database's storage uses the plain storage row for its type, such as azure/<region>/storage/Premium_LRS/. That row also prices every disk of that type in the region, at a flat rate per GB.
 - Only rows that match exactly and unambiguously are used. Ambiguous, duplicated, paginated, malformed or not-yet-effective answers leave the resource unpriced.
 
@@ -85,7 +86,7 @@ Freshness is judged differently for the two sources. Local rates age from the fi
 - Inspect coverage.complete, priced, requested and missing, including parser warnings. Estimate and comparison totals become null on incomplete coverage. known_monthly and known_yearly are subtotals. CLI partial results exit 2, fatal errors exit 1. MCP budget checks block with incomplete_coverage and isError. Optimization, change and anomaly calculations reject incomplete inputs. Reports suppress rankings on incomplete comparisons.
 - price_trends returns no history. Reserved recommendations are empty. Live estimates omit unit-rate lines. CSV uses N/A, FOCUS uses blank missing amounts and adds x_ metadata columns. Check consumers before migrating.
 - Stop old processes and review ~/.cloudcost/cache.db, its journal/WAL files and any CLOUDCOST_CACHE_PATH override. Expired and unexpired legacy rows are ignored. No automatic deletion. Apply retention, legal hold and authorized disposal policy. Old cache TTL settings have no effect.
-- CI integrations should use approved offline inputs. The composite action takes the exact package version as its version input, default 2.0.0. It asks the registry for that exact version first and stops with "is not published on the npm registry" when it is absent, as it is until 2.0.0 is published. It never installs a range, a tag or another release. It needs a price source: rates_file, or live after reading the policy. With neither it stops with "no price source". A partial report fails the step unless allow_partial is true, and the coverage output says complete or partial. PR posting requires post_comment=true. Never provide budgeting secrets or sensitive files to untrusted PR code. See [CI integration](ci-integration.md).
+- CI integrations should use approved offline inputs. The composite action takes the exact package version as its version input, default 2.0.0. It asks the registry for that exact version first and stops with "is not published on the npm registry" when it is absent, as it is until 2.0.0 is published. It never installs a range, a tag or another release. It needs a price source: rates_file, or live after reading the policy. With neither it stops with "no price source". A partial report fails the step unless allow_partial is true, and the coverage output says complete or partial. PR posting requires post_comment=true. Never provide budgeting secrets or sensitive files to untrusted PR code. See [CI integration](https://github.com/JadenRazo/CloudCostMCP/blob/main/docs/ci-integration.md).
 - Live estimates do not model every billable item. Some service calculators retain monthly usage assumptions such as 730 hours. A complete verdict applies to the parsed, modeled scope only. Review defaults, unmodeled usage, taxes and shared charges separately.
 
 ## Environment
@@ -97,7 +98,7 @@ Freshness is judged differently for the two sources. Local rates age from the fi
 | CLOUDCOST_OFFLINE | 1, true, yes or on forbids every provider request, whatever else is set. Unset, empty, 0, false, no or off allows the providers named in CLOUDCOST_LIVE. Any other value, blank space included, is treated as offline, with a warning on stderr. |
 | CLOUDCOST_LIVE | Comma-separated aws, azure, gcp. Names the providers that may be asked for missing rates. Unknown names are ignored with a warning on stderr. |
 | CLOUDCOST_MCP_DERIVED | true additionally allows live lookups inside the MCP server. |
-| GCP_PRICING_API_KEY | Your own restricted key, required for gcp live lookups. Never logged; redacted from errors. |
+| GCP_PRICING_API_KEY | Your own restricted key, required for gcp live lookups. Never logged. A key of eight characters or more is also removed from any output and error text it appears in. |
 | CLOUDCOST_INCLUDE_DATA_TRANSFER | false removes the synthetic 100 GB egress line. |
 | CLOUDCOST_MONTHLY_HOURS | Hours per month for hourly rates, default 730. Must be positive. |
 | CLOUDCOST_PRICING_MODEL | on-demand by default. Other models need their own variant rows. |

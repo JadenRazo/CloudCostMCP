@@ -1,6 +1,6 @@
 # Pricing policy and source register
 
-Reviewed on 2026-12-14 for the proposed 2.0 migration. This is a conservative engineering position, not legal advice and not legal clearance. Rights depend on the applicable agreement, region, product and use. Counsel or the provider must resolve the open questions below. Public does not mean redistributable, and nothing here assumes it does.
+Reviewed on 2026-12-14 for the 2.0 migration. This is a conservative engineering position, not legal advice and not legal clearance. Rights depend on the applicable agreement, region, product and use. Counsel or the provider must resolve the open questions below. Public does not mean redistributable, and nothing here assumes it does.
 
 ## What was read
 
@@ -57,9 +57,9 @@ No price cache or history is opened. Only concurrent identical requests share an
 
 ## Delivery controls
 
-The proposal removes refresh, recovery, auto-merge, golden regeneration and live smoke jobs. Dependency health continues. CI and release inspect the tarball allowlist, mapping hashes, compiled JavaScript and textual content, then exercise a clean install. CI uploads that checked archive. Release publishes those same checked bytes in its own job. No container definition was found on the reviewed branch. Downstream images should copy only a reviewed installation and exclude local rates, keys, caches, examples and build context. Pattern checks cannot prove provenance. Review source, compiled diffs, licenses and mappings manually. Do not lower review gates to silence failures.
+Version 2 removes the refresh, recovery, auto-merge, golden regeneration and live smoke jobs. Dependency health continues. CI and release inspect the tarball allowlist, mapping hashes, compiled JavaScript and textual content, then exercise a clean install. CI uploads that checked archive. Release publishes those same checked bytes in its own job. The repository holds no container definition. Downstream images should copy only a reviewed installation and exclude local rates, keys, caches, examples and build context. Pattern checks cannot prove provenance. Review source, compiled diffs, licenses and mappings manually. Do not lower review gates to silence failures.
 
-Until this branch merges, main still carries the 1.x refresh, health and auto-merge workflows and the bundled tables they maintain. Published 1.x packages contain those tables. Neither is changed by this branch, and both remain open under question 5 below.
+Published 1.x packages contain bundled provider tables, and the release/1.x branch keeps those tables with the workflows and scripts that maintained them. Removing them from version 2 changes neither, and both remain open under question 11 below.
 
 ## Unresolved rights
 
