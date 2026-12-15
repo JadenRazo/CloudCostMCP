@@ -34,10 +34,14 @@ export const logger = {
   error: (msg: string, data?: unknown) => log("error", msg, data),
 };
 
+const MIN_KEY_LENGTH = 8;
+
 export function redact(value: string) {
   const secret = process.env.GCP_PRICING_API_KEY;
   // The key is sent trimmed, so redact that form as well as the raw value.
   const trimmed = secret?.trim();
-  if (!secret || !trimmed) return value;
+  // A value this short is not a key, and replacing it everywhere would corrupt
+  // output, JSON included.
+  if (!secret || !trimmed || trimmed.length < MIN_KEY_LENGTH) return value;
   return value.replaceAll(secret, "[redacted]").replaceAll(trimmed, "[redacted]");
 }

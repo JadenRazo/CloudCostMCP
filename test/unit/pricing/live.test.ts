@@ -7,6 +7,7 @@ import { PricingCache } from "../../../src/pricing/cache.js";
 import { CostEngine } from "../../../src/calculator/cost-engine.js";
 import { bandCost, LIVE_CONNECTIONS } from "../../../src/pricing/live.js";
 import { DEFAULT_CONFIG } from "../../../src/types/config.js";
+import { logger } from "../../../src/logger.js";
 import type { ParsedResource } from "../../../src/types/resources.js";
 
 // Every response here is synthetic. Prices are small integers chosen so the
@@ -211,6 +212,55 @@ const offers: Record<string, string> = {
       Unit: "GB-Mo",
       usageType: "EUW2-RDS:GP2-Storage",
       PricePerUnit: "0.75",
+    },
+    // Each row below shares a usage type with a real answer and differs in one
+    // other column, so a lookup that stops checking that column turns ambiguous.
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "PostgreSQL",
+      "Deployment Option": "Multi-AZ (readable standbys)",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:GP3-Storage",
+      PricePerUnit: "90",
+    },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "Provisioned IOPS",
+      "Database Engine": "PostgreSQL",
+      "Deployment Option": "Single-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:GP3-Storage",
+      PricePerUnit: "89",
+    },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "PostgreSQL",
+      "Deployment Option": "Single-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:Multi-AZ-GP3-Storage",
+      PricePerUnit: "88",
+    },
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "Any",
+      "Deployment Option": "Multi-AZ",
+      Unit: "GB-Mo",
+      usageType: "EUW2-RDS:Multi-AZ-GP3-Storage",
+      PricePerUnit: "87",
+    },
+    // us-east-1 usage types carry no region prefix.
+    {
+      "Product Family": "Database Storage",
+      "Volume Type": "General Purpose-GP3",
+      "Database Engine": "MySQL",
+      "Deployment Option": "Single-AZ",
+      Unit: "GB-Mo",
+      usageType: "RDS:GP3-Storage",
+      "Region Code": "us-east-1",
+      PricePerUnit: "0.125",
     },
   ]),
   AWSELB: csv([
@@ -579,11 +629,32 @@ describe("AWS offer files", () => {
     );
     await expect(
       aws.getStoragePrice("gp3", "eu-west-2", 20, { database: "oracle-ee" }),
-    ).rejects.toThrow(/does not cover database engine oracle-ee/);
+    ).rejects.toThrow(
+      /does not cover database engine oracle-ee\. Supply aws\/eu-west-2\/storage\/gp3\/ in CLOUDCOST_RATES_FILE\./,
+    );
+    expect(
+      (await aws.getStoragePrice("gp3", "us-east-1", 20, { database: "mysql" })).price_per_unit,
+    ).toBe(0.125);
     // No storage row is published for this engine in the fixture.
     await expect(
       aws.getStoragePrice("gp3", "eu-west-2", 20, { database: "mysql" }),
     ).rejects.toThrow(/No exact, unambiguous live rate/);
+  });
+
+  it("prices a Multi-AZ instance's storage from the Multi-AZ row, never the Single-AZ one", async () => {
+    const aws = engine().getProvider("aws");
+    const use = { database: "postgres", multiAz: true };
+    const gp3 = await aws.getStoragePrice("gp3", "eu-west-2", 20, use);
+    expect(gp3.price_per_unit).toBe(91);
+    expect(gp3.attributes.assumption).toMatch(/RDS Multi-AZ stored capacity/);
+    // No Multi-AZ row is published for gp2 in the fixture. The Single-AZ gp2
+    // row must not stand in for it, and the message names the row to supply.
+    await expect(aws.getStoragePrice("gp2", "eu-west-2", 20, use)).rejects.toThrow(
+      /No exact, unambiguous live rate\. Supply aws\/eu-west-2\/storage\/gp2\/ in CLOUDCOST_RATES_FILE\./,
+    );
+    await expect(
+      engine().getProvider("azure").getStoragePrice("Premium_LRS", "uksouth", 20, use),
+    ).rejects.toThrow(/Live lookup does not cover this rate/);
   });
 
   it("prices load balancers and the EKS control plane without trust-store, Outposts or extended-support rows", async () => {
@@ -652,6 +723,12 @@ describe("Azure retail prices", () => {
     const hdd = await azure.getStoragePrice("Standard_LRS", "uksouth", 10);
     expect(hdd.price_per_unit * 10).toBeCloseTo(8, 9);
     expect(hdd.attributes.assumption).toMatch(/S4 \(32 GiB, LRS\)/);
+    // 32 GB still fits S4. 33 GB needs the next tier, which the fixture does not publish.
+    const full = await azure.getStoragePrice("Standard_LRS", "uksouth", 32);
+    expect(full.price_per_unit * 32).toBeCloseTo(8, 9);
+    await expect(azure.getStoragePrice("Standard_LRS", "uksouth", 33)).rejects.toThrow(
+      /No exact, unambiguous live rate/,
+    );
   });
 
   it("applies blob tiers from the general block blob product only", async () => {
@@ -820,16 +897,29 @@ describe("live policy", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("treats a CLOUDCOST_OFFLINE value it does not understand as offline", async () => {
-    for (const value of ["1", "yes", "on", " TRUE ", "enabled", "y"]) {
+  it("treats a CLOUDCOST_OFFLINE value it does not understand as offline, with a warning", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const unrecognised = expect.stringMatching(/Unrecognised CLOUDCOST_OFFLINE value/);
+    for (const value of ["1", "yes", "on", " TRUE "]) {
       vi.stubEnv("CLOUDCOST_OFFLINE", value);
       expect(engine("aws,azure").liveProviders(), value).toEqual([]);
     }
+    expect(warn).not.toHaveBeenCalledWith(unrecognised);
+    // Blank space is not the same as unset: it is a value nobody understands.
+    for (const value of ["enabled", "y", "\t", " "]) {
+      warn.mockClear();
+      vi.stubEnv("CLOUDCOST_OFFLINE", value);
+      expect(engine("aws,azure").liveProviders(), JSON.stringify(value)).toEqual([]);
+      expect(warn, JSON.stringify(value)).toHaveBeenCalledWith(unrecognised);
+    }
+    warn.mockClear();
     for (const value of ["", "0", "false", "No", " off "]) {
       vi.stubEnv("CLOUDCOST_OFFLINE", value);
       expect(engine("aws").liveProviders(), value).toEqual(["aws"]);
     }
+    expect(warn).not.toHaveBeenCalledWith(unrecognised);
     expect(calls).toHaveLength(0);
+    warn.mockRestore();
   });
 
   it("needs the extra MCP consent before an MCP process may look anything up", async () => {
@@ -923,6 +1013,27 @@ describe("estimate with live rates", () => {
     const db = breakdown.by_resource.find((r) => r.resource_type === "aws_db_instance")!;
     expect(db.notes.join(" ")).toMatch(/RDS Single-AZ stored capacity/);
     expect(db.notes.join(" ")).not.toMatch(/block storage rate/);
+  });
+
+  it("prices a Multi-AZ database's storage at the Multi-AZ rate and says so", async () => {
+    const breakdown = await new CostEngine(engine("aws"), config).calculateBreakdown(
+      [
+        resource("aws_db_instance", {
+          instance_class: "db.t3.micro",
+          engine: "postgres",
+          allocated_storage: 20,
+          multi_az: true,
+        }),
+      ],
+      "aws",
+      "eu-west-2",
+    );
+    expect(breakdown.coverage.complete).toBe(true);
+    const db = breakdown.by_resource.find((r) => r.resource_type === "aws_db_instance")!;
+    expect(db.monthly_cost).toBe(6 * 730 * 2 + 91 * 20);
+    expect(db.notes).toContain("Multi-AZ enabled: instance cost multiplied by 2");
+    expect(db.notes.join(" ")).toMatch(/RDS Multi-AZ stored capacity/);
+    expect(db.notes.join(" ")).not.toMatch(/Single-AZ stored capacity/);
   });
 
   it("completes the same inventory on Azure through mapped SKUs", async () => {

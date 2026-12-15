@@ -34,6 +34,8 @@ type Tier = { from: number; to?: number; price: number; asOf: string };
 const missing = "No exact, unambiguous live rate. Supply this SKU in CLOUDCOST_RATES_FILE.";
 /** Variant prefix that asks for a database's own storage rate, followed by the engine. */
 export const DATABASE_STORAGE = "database:";
+/** Variant suffix for the storage of a Multi-AZ instance, which has a rate of its own. */
+export const DATABASE_MULTI_AZ = ":multi-az";
 const unsupported = (what: string) =>
   new Unavailable(
     "Live lookup does not cover " + what + ". Supply this row in CLOUDCOST_RATES_FILE.",
@@ -154,13 +156,15 @@ const AWS_OBJECT: Record<string, string> = {
   GLACIER_IR: "TimedStorage-GIR-ByteHrs",
   DEEP_ARCHIVE: "TimedStorage-GDA-ByteHrs",
 };
-// RDS storage: the offer file's volume type and usage type suffix per storage type.
+// RDS storage: the offer file's volume type and usage type per storage type.
+// The usage type follows RDS: for a Single-AZ instance and RDS:Multi-AZ- for a
+// Multi-AZ one.
 const AWS_DATABASE_STORAGE: Record<string, [string, string]> = {
-  gp2: ["General Purpose", "RDS:GP2-Storage"],
-  gp3: ["General Purpose-GP3", "RDS:GP3-Storage"],
-  io1: ["Provisioned IOPS", "RDS:PIOPS-Storage"],
-  io2: ["Provisioned IOPS-IO2", "RDS:PIOPS-Storage-IO2"],
-  standard: ["Magnetic", "RDS:StorageUsage"],
+  gp2: ["General Purpose", "GP2-Storage"],
+  gp3: ["General Purpose-GP3", "GP3-Storage"],
+  io1: ["Provisioned IOPS", "PIOPS-Storage"],
+  io2: ["Provisioned IOPS-IO2", "PIOPS-Storage-IO2"],
+  standard: ["Magnetic", "StorageUsage"],
 };
 const AWS_ENGINE: Record<string, string> = {
   mysql: "MySQL",
@@ -200,23 +204,32 @@ function awsLookup({ service, sku, region, variant }: LiveRequest): AwsLookup {
   }
   if (service === "storage" && variant.startsWith(DATABASE_STORAGE)) {
     // A database's storage has its own published rate. The EBS rate is never used for it.
-    const name = variant.slice(DATABASE_STORAGE.length);
+    const rest = variant.slice(DATABASE_STORAGE.length);
+    // A Multi-AZ instance's storage is published as its own row and is never
+    // priced from the Single-AZ one.
+    const multi = rest.endsWith(DATABASE_MULTI_AZ);
+    const name = multi ? rest.slice(0, -DATABASE_MULTI_AZ.length) : rest;
     const engine = AWS_ENGINE[name.toLowerCase()];
     if (!engine) throw unsupported("database engine " + (name || "default"));
     if (!Object.hasOwn(AWS_DATABASE_STORAGE, sku))
       throw unsupported("database storage type " + sku);
-    const [volume, suffix] = AWS_DATABASE_STORAGE[sku];
+    const [volume, kind] = AWS_DATABASE_STORAGE[sku];
+    const deployment = multi ? "Multi-AZ" : "Single-AZ";
+    const suffix = "RDS:" + (multi ? "Multi-AZ-" : "") + kind;
     const type = usage(suffix);
     return {
       offer: "AmazonRDS",
       want: {
         needle: suffix,
-        note: "RDS Single-AZ stored capacity for the engine. Provisioned IOPS, throughput and backups are excluded.",
+        note:
+          "RDS " +
+          deployment +
+          " stored capacity for the engine. Provisioned IOPS, throughput and backups are excluded.",
         test: (get) =>
           get("productfamily") === "Database Storage" &&
           get("volumetype") === volume &&
           get("databaseengine") === engine &&
-          get("deploymentoption") === "Single-AZ" &&
+          get("deploymentoption") === deployment &&
           get("unit") === "GB-Mo" &&
           regional(get) &&
           type.test(get("usagetype") ?? ""),

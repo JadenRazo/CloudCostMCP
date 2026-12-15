@@ -204,8 +204,11 @@ describe("database", () => {
       },
     ]);
     expect((await price(rated(rows), db({ engine: "postgres" }))).estimate.monthly_cost).toBe(2920);
-    // No engine declared: MySQL.
-    expect((await price(rated(rows), db({}))).estimate.monthly_cost).toBe(5840);
+    // No engine declared: MySQL, and the result says so.
+    const assumed = await price(rated(rows), db({}));
+    expect(assumed.estimate.monthly_cost).toBe(5840);
+    expect(assumed.estimate.notes).toContain("No database engine declared; MySQL assumed");
+    expect(mysql.estimate.notes).not.toContain("No database engine declared; MySQL assumed");
     const other = await price(rated(rows), db({ engine: "oracle-ee" }));
     expect(other.missing).toMatch(/^Supply aws\/us-east-1\/database\/db\.r5\.large\/oracle-ee in /);
   });
@@ -235,6 +238,16 @@ describe("database", () => {
     expect(estimate.notes).toContain(
       "DB storage priced at the gp3 block storage rate; database-specific storage rates are not modeled",
     );
+    // A supplied row carries no Multi-AZ rate, so the storage is not adjusted and the result says so.
+    const multi = await price(
+      rated(rows),
+      db({ engine: "mysql", storage_size_gb: 100, multi_az: true }),
+    );
+    expect(multi.estimate.monthly_cost).toBe(11680 + 700);
+    const unadjusted =
+      "Multi-AZ enabled: storage is priced once at the supplied rate, with no Multi-AZ adjustment";
+    expect(multi.estimate.notes).toContain(unadjusted);
+    expect(estimate.notes).not.toContain(unadjusted);
     const declared = await price(
       rated(rows),
       db({ engine: "mysql", allocated_storage: 10, storage_type: "io1" }),

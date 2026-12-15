@@ -49,6 +49,7 @@ export async function calculateDatabaseCost(
     resource.attributes.storage_size_gb ??
     0;
   const engine = resource.attributes.engine ?? "MySQL";
+  if (!resource.attributes.engine) notes.push("No database engine declared; MySQL assumed");
 
   // Map instance class to target provider equivalent.
   // Strip the "db." prefix for AWS classes before feeding into the generic
@@ -150,13 +151,21 @@ export async function calculateDatabaseCost(
       : (mapStorageType("gp3", "aws", targetProvider) ?? "gp3");
     const storagePrice = await pricingEngine
       .getProvider(targetProvider)
-      .getStoragePrice(storageType, targetRegion, allocatedStorageGb, { database: engine });
+      .getStoragePrice(storageType, targetRegion, allocatedStorageGb, {
+        database: engine,
+        multiAz: isMultiAz,
+      });
 
     if (storagePrice) {
-      if (storagePrice.attributes?.pricing_source === "local")
+      if (storagePrice.attributes?.pricing_source === "local") {
         notes.push(
           `DB storage priced at the ${storageType} block storage rate; database-specific storage rates are not modeled`,
         );
+        if (isMultiAz)
+          notes.push(
+            "Multi-AZ enabled: storage is priced once at the supplied rate, with no Multi-AZ adjustment",
+          );
+      }
       storageMonthlyCost = storagePrice.price_per_unit * allocatedStorageGb;
       noteAssumption(notes, storagePrice);
       breakdown.push({
