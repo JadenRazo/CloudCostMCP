@@ -2,7 +2,7 @@
 
 Provider snapshots, history and fixed prices removed. Unknown totals become null, CLI partial results exit 2, and incomplete budget checks block. See docs/PRICING_MIGRATION.md.
 
-Not released. 2.0.0 is a proposal on a review branch; the rights questions in docs/PRICING_POLICY.md are unresolved.
+Not released. 2.0.0 is on main and is not published; the rights questions in docs/PRICING_POLICY.md are unresolved.
 
 - Prices come from your own `CLOUDCOST_RATES_FILE`, from live lookups you allow with `CLOUDCOST_LIVE`, or both. Nothing is bundled and nothing is requested by default.
 - Live lookups need no credentials for AWS and Azure and cover compute, block and object storage, NAT gateways, load balancers, the Kubernetes control plane and internet egress, including the default 100 GB egress line, plus RDS instances on AWS. Azure database instances need rows in the rates file. GCP live lookups cover Compute Engine with your own restricted key. Other services need rows in the rates file; each missing rate names the exact row.
@@ -10,9 +10,12 @@ Not released. 2.0.0 is a proposal on a review branch; the rights questions in do
 - A live rate's freshness is judged from when it was retrieved, and results report both `as_of` and `retrieved_at`. Local rates age from the file's `as_of` and stop being used after 45 days, or after `CLOUDCOST_RATES_MAX_AGE_DAYS` (1 to 365).
 - A VM root disk with a size and no declared type is priced as general purpose storage with a note, where it previously left the VM unpriced. A Kubernetes node count without a node type leaves the cluster unpriced with a message that says so. Node pool totals no longer round each node before multiplying.
 - An HTTP 429 from a provider is reported as a rate limit and is not retried. The unused retry helper is removed.
-- A live estimate prices RDS storage from the engine's own storage rate. Azure database storage needs a row in the rates file.
+- A live estimate prices RDS storage from the engine's own storage rate, and a Multi-AZ instance's storage from the Multi-AZ rate. Azure database storage needs a row in the rates file. With a rates file, Multi-AZ storage is charged once at the supplied rate and the result says so.
+- A database with no declared engine is priced as MySQL, and the result now says so.
+- A live lookup that finds or covers nothing names the rates-file row that would replace it.
 - An Azure egress answer with a duplicated tier, or with only the free allowance, leaves egress unpriced.
-- `CLOUDCOST_OFFLINE` also accepts on and off, and a value it does not understand keeps the process offline with a warning.
+- `CLOUDCOST_OFFLINE` also accepts on and off, and a value it does not understand, blank space included, keeps the process offline with a warning.
+- A `GCP_PRICING_API_KEY` shorter than eight characters is not treated as a key for redaction, so it cannot rewrite output.
 - A Cloud Run memory limit written as a plain byte count is read as bytes. It was read as 1,024 times too much memory.
 - FOCUS rows report the region a resource was priced in.
 - The build names the Node type definitions in `tsconfig.json`. Without that entry `npm ci`, `npm run check` and `npm run build` failed once the SQLite dependency that had pulled them in was removed.

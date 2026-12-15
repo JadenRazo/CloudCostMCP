@@ -57,7 +57,7 @@ For MCP, live derived output additionally requires CLOUDCOST_MCP_DERIVED=true. K
 | --- | --- | --- | --- |
 | compute | Shared-tenancy on-demand EC2, Linux or Windows, no pre-installed software | Consumption VM meter, Linux or Windows. Spot, Low Priority, promotional and licensed-image meters are excluded | Mapped Linux machines assembled from CPU, RAM, GPU and local SSD components |
 | storage | EBS capacity for gp2, gp3, io1, io2, st1, sc1 and standard. S3 stored capacity for STANDARD, STANDARD_IA, ONEZONE_IA, GLACIER, GLACIER_IR and DEEP_ARCHIVE | Managed disks Premium_LRS, StandardSSD_LRS and Standard_LRS, billed as the smallest disk tier that fits, which for Standard_LRS is 32 GiB. Block blob Hot, Cool, Cold and Archive with LRS | Local rows only |
-| database | RDS single-AZ instance hours for mysql, postgres and mariadb, and their stored capacity for gp2, gp3, io1, io2 and standard | Local rows only. Azure database meters are priced per vCore or per instance depending on the series, under names that follow no single rule | Local rows only |
+| database | RDS instance hours for mysql, postgres and mariadb at the Single-AZ rate, and their stored capacity for gp2, gp3, io1, io2 and standard. A Multi-AZ instance's storage comes from the Multi-AZ storage row | Local rows only. Azure database meters are priced per vCore or per instance depending on the series, under names that follow no single rule | Local rows only |
 | nat-gateway and NAT_DATA_GB | NAT gateway hours and GB processed | Standard NAT Gateway hours and GB processed, published globally | Local rows only |
 | load-balancer | application, network, gateway and classic hours | Application Gateway Standard v2 fixed cost for application; Standard Load Balancer for other types | Local rows only |
 | kubernetes | EKS standard-support cluster hours | AKS Standard tier uptime SLA hours | Local rows only |
@@ -71,6 +71,9 @@ Assumptions a live rate carries, each stated in the resource's notes where it ap
 - Storage rates cover stored capacity only. Requests, retrieval, provisioned IOPS and throughput, snapshots and minimum-duration charges are excluded. Load balancer rates cover the fixed hourly portion only.
 - Tiered rates are applied to the declared quantity. The effective per-unit rate is the tiered cost divided by the quantity.
 - Azure managed disks are billed at the provisioned tier size, not the declared size.
+- A Multi-AZ database instance is charged at twice the Single-AZ instance rate. Its storage on AWS is read from the Multi-AZ storage row. With a rates file, storage is charged once at the supplied rate, because a row carries no Multi-AZ rate.
+- A database with no declared engine is priced as MySQL.
+- In a rates file, a database's storage uses the plain storage row for its type, such as azure/<region>/storage/Premium_LRS/. That row also prices every disk of that type in the region, at a flat rate per GB.
 - Only rows that match exactly and unambiguously are used. Ambiguous, duplicated, paginated, malformed or not-yet-effective answers leave the resource unpriced.
 
 Limits: four provider connections at a time, up to 64 distinct lookups waiting or running (identical concurrent lookups share one request, and lookups for one AWS regional file share one pass over it), 120 seconds for an AWS file or a GCP catalog read and 45 seconds for an Azure query. A regional AWS file is read as a stream of at most 1 GiB and is never stored, so the first EC2 lookup in a region can take most of that time on a slow connection. Nothing is retried automatically. A timeout, an offline provider, HTTP 429 or another HTTP status each produce their own message and leave the affected resources unpriced, never zero.
@@ -82,7 +85,7 @@ Freshness is judged differently for the two sources. Local rates age from the fi
 - Inspect coverage.complete, priced, requested and missing, including parser warnings. Estimate and comparison totals become null on incomplete coverage. known_monthly and known_yearly are subtotals. CLI partial results exit 2, fatal errors exit 1. MCP budget checks block with incomplete_coverage and isError. Optimization, change and anomaly calculations reject incomplete inputs. Reports suppress rankings on incomplete comparisons.
 - price_trends returns no history. Reserved recommendations are empty. Live estimates omit unit-rate lines. CSV uses N/A, FOCUS uses blank missing amounts and adds x_ metadata columns. Check consumers before migrating.
 - Stop old processes and review ~/.cloudcost/cache.db, its journal/WAL files and any CLOUDCOST_CACHE_PATH override. Expired and unexpired legacy rows are ignored. No automatic deletion. Apply retention, legal hold and authorized disposal policy. Old cache TTL settings have no effect.
-- CI integrations should use approved offline inputs. The composite action takes the exact package version as its version input, default 2.0.0, which is not published. It asks the registry for that exact version first and stops with "is not published on the npm registry" when it is absent. It never installs a range, a tag or another release. It needs a price source: rates_file, or live after reading the policy. With neither it stops with "no price source". A partial report fails the step unless allow_partial is true, and the coverage output says complete or partial. PR posting requires post_comment=true. Never provide budgeting secrets or sensitive files to untrusted PR code. See [CI integration](ci-integration.md).
+- CI integrations should use approved offline inputs. The composite action takes the exact package version as its version input, default 2.0.0. It asks the registry for that exact version first and stops with "is not published on the npm registry" when it is absent, as it is until 2.0.0 is published. It never installs a range, a tag or another release. It needs a price source: rates_file, or live after reading the policy. With neither it stops with "no price source". A partial report fails the step unless allow_partial is true, and the coverage output says complete or partial. PR posting requires post_comment=true. Never provide budgeting secrets or sensitive files to untrusted PR code. See [CI integration](ci-integration.md).
 - Live estimates do not model every billable item. Some service calculators retain monthly usage assumptions such as 730 hours. A complete verdict applies to the parsed, modeled scope only. Review defaults, unmodeled usage, taxes and shared charges separately.
 
 ## Environment
@@ -91,7 +94,7 @@ Freshness is judged differently for the two sources. Local rates age from the fi
 | --- | --- |
 | CLOUDCOST_RATES_FILE | Absolute path to the local rates file. Unset means no local rows. |
 | CLOUDCOST_RATES_MAX_AGE_DAYS | Days after as_of at which local rates stop being used. Whole number 1 to 365, default 45. |
-| CLOUDCOST_OFFLINE | 1, true, yes or on forbids every provider request, whatever else is set. Unset, empty, 0, false, no or off allows the providers named in CLOUDCOST_LIVE. Any other value is treated as offline, with a warning on stderr. |
+| CLOUDCOST_OFFLINE | 1, true, yes or on forbids every provider request, whatever else is set. Unset, empty, 0, false, no or off allows the providers named in CLOUDCOST_LIVE. Any other value, blank space included, is treated as offline, with a warning on stderr. |
 | CLOUDCOST_LIVE | Comma-separated aws, azure, gcp. Names the providers that may be asked for missing rates. Unknown names are ignored with a warning on stderr. |
 | CLOUDCOST_MCP_DERIVED | true additionally allows live lookups inside the MCP server. |
 | GCP_PRICING_API_KEY | Your own restricted key, required for gcp live lookups. Never logged; redacted from errors. |
@@ -101,7 +104,7 @@ Freshness is judged differently for the two sources. Local rates age from the fi
 
 ## Rollback
 
-2.0.0 is not published, so there is nothing to roll back on the registry. Before release, rolling back means not merging this branch: main is unchanged and still builds 1.x. After a release, pin the last 1.x version exactly ("@jadenrazo/cloudcost-mcp": "1.2.3") in package.json, in MCP client configuration and in the composite action's version input, and remove the 2.x-only variables above. 1.x reads its own bundled tables and cache and ignores CLOUDCOST_RATES_FILE. 1.x output differs: totals are always numeric and there is no coverage block, so consumers written for 2.x null totals must be reverted with it. The rights questions in the pricing policy apply to 1.x packages as well and are not settled by rolling back.
+To go back, pin the last 1.x version exactly ("@jadenrazo/cloudcost-mcp": "1.2.3") in package.json, in MCP client configuration and in the composite action's version input, and remove the 2.x-only variables above. 1.x reads its own bundled tables and cache and ignores CLOUDCOST_RATES_FILE. 1.x output differs: totals are always numeric and there is no coverage block, so consumers written for 2.x null totals must be reverted with it. The 1.x source continues on the release/1.x branch; main builds 2.x. The rights questions in the pricing policy apply to 1.x packages as well and are not settled by rolling back.
 
 ## What was tested
 
@@ -112,8 +115,8 @@ Checked on 2026-12-15 on Linux x64, from `npm ci` against the lockfile. The test
 | npm ci | passed |
 | npm run check | passed |
 | npm run build | passed |
-| npm test | 63 files and 1163 tests passed |
-| npm run test:coverage | passed: statements 89.81%, branches 81.56%, functions 92.46%, lines 90.81% |
+| npm test | 64 files and 1167 tests passed |
+| npm run test:coverage | passed: statements 89.87%, branches 81.71%, functions 92.48%, lines 90.86% |
 | npm run verify:package | passed: 27 files reviewed |
 
 `npm run verify:package` packs the archive, scans every file in it, installs it into an empty project and there runs `cloudcost --help`, `cloudcost-mcp`, `npm exec --offline -- cloudcost --help` and an MCP SDK session that initializes, lists the 12 tools and calls one. The test suite also feeds the scanner seeded bad archives (an unapproved file, rate tables in a bundle or a document, a key-like string, a changed mapping, a symlink, a second shebang, a changed command name) and requires each to be refused.
@@ -131,9 +134,15 @@ One live check was made on the same date with no credentials and no rates file, 
 | CLOUDCOST_LIVE=aws with CLOUDCOST_OFFLINE=true | No provider request, exit 2, total null |
 | CLOUDCOST_LIVE=gcp without GCP_PRICING_API_KEY | No provider request, exit 2. The message names the key |
 
-On Node 22.23.1, npm ci, npm run check, npm run build and npm test (63 files, 1163 tests) also passed. `npm run verify:package` first failed there: npm 10 runs the build while packing and prints it ahead of its own report, which the script tried to read as JSON. The script now finds the archive in the directory it packed into, and passes on Node 22.23.1 and 24.15.0 (27 files reviewed). Coverage was run on Node 24.15.0 only.
+A second live check priced one RDS database at a time in us-east-1, again recording no rate. A Multi-AZ PostgreSQL database with 100 GB of gp3 storage cost exactly twice the same database without Multi-AZ, and its notes named the Multi-AZ storage rate. A Multi-AZ MySQL database on io1 and a MariaDB database on standard storage were priced completely. An Oracle database was left unpriced, exit 2, with the row to add.
 
-Not tested: Node 20 (not installed on the test machine; CI runs it), Windows command shims, GCP live lookups (no key was used), live lookups in other regions, provider rate limits (Azure does not document one for this API) and the GitHub workflows, which run for main and pull requests only.
+The first live check was repeated three times after these fixes. AWS priced 7 of 7 each time. In one Azure run a single request failed in transit; nothing is retried, so the load balancer was left unpriced (5 of 7, exit 2), and the next run priced it.
+
+On Node 22.23.1, npm ci, npm run check, npm run build and npm test (64 files, 1167 tests) also passed. `npm run verify:package` first failed there: npm 10 runs the build while packing and prints it ahead of its own report, which the script tried to read as JSON. The script now finds the archive in the directory it packed into, and passes on Node 22.23.1 and 24.15.0 (27 files reviewed). Coverage was run on Node 24.15.0 only.
+
+GitHub CI runs lint, the format check, coverage, the package check and the build on Node 20, 22 and 24.15.0 for each pull request and for main. Node 20 was tested there only.
+
+Not tested: Windows command shims, GCP live lookups (no key was used), live lookups in other regions and provider rate limits (Azure does not document one for this API).
 
 ## Component keys
 

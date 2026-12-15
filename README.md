@@ -2,7 +2,7 @@
 
 ![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
 
-Estimate infrastructure costs from a local terminal or MCP client. Node 20.20.2 or newer is required. This is the proposed 2.0 migration. The published 1.x packages behave differently.
+Estimate infrastructure costs from a local terminal or MCP client. Node 20.20.2 or newer is required. This describes version 2. The 1.x packages behave differently; see the migration guide below.
 
 **New default**  CloudCost reads authorized rates you supply. It includes no cloud price lists and makes no provider pricing requests by default. Inventory analysis and mappings still work without prices, accounts or keys. Missing prices block budget decisions. See [migration and rate format](docs/PRICING_MIGRATION.md) and [pricing rights and limits](docs/PRICING_POLICY.md).
 
@@ -39,7 +39,7 @@ npx --offline --package=@jadenrazo/cloudcost-mcp cloudcost --help
 npx --offline --package=@jadenrazo/cloudcost-mcp cloudcost-mcp
 ```
 
-On npm 10.9.2, the bare scoped name selected the matching MCP executable in a local two-bin test. Use the explicit form for the CLI. Avoid unpinned registry installs until the migration ships.
+On npm 10.9.2, the bare scoped name selected the matching MCP executable in a local two-bin test. Use the explicit form for the CLI. Pin the version you install: 1.x and 2.x behave differently.
 
 ## Using results
 
