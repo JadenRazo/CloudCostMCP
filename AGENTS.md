@@ -24,6 +24,8 @@ examples in contributor documentation.
   containment and bounded inputs; consult `test/unit/security/` for those changes.
   Do not describe unresolved or skipped inputs as a complete inventory.
 - Review docs/PRICING_POLICY.md before touching prices. No provider datasets, persistent caches or static rate fallbacks. Preserve coverage, freshness, offline tests and the budget block on missing evidence.
+- Prices come from the operator's `CLOUDCOST_RATES_FILE` (`RateBook` in `src/pricing/policy.ts`) and, only when the operator names a provider in `CLOUDCOST_LIVE`, from `src/pricing/live.ts`. `cloudcost` and `cloudcost-mcp` share one `PricingEngine`; the channel argument only adds the MCP consent check. A live lookup is exact or it fails: never widen a match, retry, cache or substitute a rate to make an estimate complete. Add a live lookup only with a synthetic-response test in `test/unit/pricing/live.test.ts` and a row in the migration guide's scope table.
+- Tests use invented rates from `test/helpers/rates.ts`. Do not paste provider prices or responses into fixtures.
 - Trace quantity × unit price through the relevant calculator. Respect hourly
   versus monthly/storage units and configured monthly hours (compute defaults
   to 730); a per-vCPU price is not a whole-instance price. Preserve the estimate
