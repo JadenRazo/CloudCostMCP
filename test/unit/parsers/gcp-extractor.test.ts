@@ -254,6 +254,30 @@ describe("gcpExtractors", () => {
       expect(attrs.max_node_count).toBe(20);
     });
 
+    it("keeps the location and the zones a per-zone node count applies to", () => {
+      const attrs = extract({
+        node_config: [{ machine_type: "e2-medium" }],
+        node_count: 1,
+        location: "us-central1",
+        node_locations: ["us-central1-a", "us-central1-b"],
+      });
+      expect(attrs.zone).toBe("us-central1");
+      expect(attrs.node_locations).toEqual(["us-central1-a", "us-central1-b"]);
+      expect(extract({ node_count: 1 })).not.toHaveProperty("node_locations");
+      const cluster = gcpExtractors["google_container_cluster"]({
+        initial_node_count: 1,
+        remove_default_node_pool: true,
+        location: "us-central1",
+        node_locations: "${var.zones}",
+      });
+      expect(cluster).toMatchObject({
+        node_count: 1,
+        remove_default_node_pool: true,
+        zone: "us-central1",
+        node_locations: "${var.zones}",
+      });
+    });
+
     it("should handle missing autoscaling", () => {
       const block = {
         node_config: [{ machine_type: "e2-medium" }],

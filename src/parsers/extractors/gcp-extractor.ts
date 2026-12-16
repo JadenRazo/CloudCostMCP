@@ -44,7 +44,11 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     if (str(nodeConfig["machine_type"])) attrs.machine_type = str(nodeConfig["machine_type"]);
     if (block["initial_node_count"] !== undefined)
       attrs.node_count = num(block["initial_node_count"]);
+    if (block["remove_default_node_pool"] !== undefined)
+      attrs.remove_default_node_pool = bool(block["remove_default_node_pool"]);
     if (str(block["location"])) attrs.zone = str(block["location"]);
+    // Kept as written: node counts are per zone, so the calculator needs the zones.
+    if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];
     return attrs;
   },
 
@@ -54,6 +58,8 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     const attrs: ResourceAttributes = {};
     if (str(nodeConfig["machine_type"])) attrs.machine_type = str(nodeConfig["machine_type"]);
     if (block["node_count"] !== undefined) attrs.node_count = num(block["node_count"]);
+    if (str(block["location"])) attrs.zone = str(block["location"]);
+    if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];
     if (autoscaling["min_node_count"] !== undefined)
       attrs.min_node_count = num(autoscaling["min_node_count"]);
     if (autoscaling["max_node_count"] !== undefined)

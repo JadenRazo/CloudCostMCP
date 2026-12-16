@@ -274,6 +274,24 @@ describe("CloudFormationParser", () => {
     });
   });
 
+  describe("load balancer type", () => {
+    it("stores the declared type under the key the calculator reads", async () => {
+      const balancer = (Properties: object) => [
+        {
+          path: "stack.json",
+          content: JSON.stringify({
+            AWSTemplateFormatVersion: "2010-09-09",
+            Resources: { Edge: { Type: "AWS::ElasticLoadBalancingV2::LoadBalancer", Properties } },
+          }),
+        },
+      ];
+      const network = await parser.parse(balancer({ Type: "network" }));
+      expect(network.resources[0].attributes.load_balancer_type).toBe("network");
+      const undeclared = await parser.parse(balancer({}));
+      expect(undeclared.resources[0].attributes.load_balancer_type).toBe("application");
+    });
+  });
+
   describe("properties that cannot be read", () => {
     const database = (properties: object) => [
       {

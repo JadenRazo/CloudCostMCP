@@ -535,6 +535,117 @@ describe("kubernetes", () => {
     );
     expect(unrated.missing).toMatch(/^Supply aws\/us-east-1\/compute\/m5\.large\/ in /);
   });
+
+  it("prices a node group as its declared node count, never as one node", async () => {
+    const five = await price(
+      rated(rows),
+      resource("aws_eks_node_group", {
+        instance_type: "t3.large",
+        node_count: 5,
+        min_node_count: 1,
+      }),
+    );
+    expect(five.estimate.monthly_cost).toBe(5 * 1460);
+    expect(five.estimate.breakdown).toEqual([
+      {
+        description: "5x t3.large compute (730h/month)",
+        unit: "Hrs",
+        quantity: 3650,
+        unit_price: 2,
+        monthly_cost: 7300,
+      },
+    ]);
+    expect(five.estimate.notes).toContain("5 nodes priced");
+    const minimum = await price(
+      rated(rows),
+      resource("aws_eks_node_group", {
+        instance_type: "t3.large",
+        min_node_count: 2,
+        max_node_count: 6,
+      }),
+    );
+    expect(minimum.estimate.monthly_cost).toBe(2920);
+    expect(minimum.estimate.notes).toEqual(
+      expect.arrayContaining([
+        "Node count not declared; priced at the autoscaling minimum of 2",
+        "Autoscaling above this count is not priced",
+      ]),
+    );
+    const zero = await price(
+      rated(rows),
+      resource("aws_eks_node_group", { instance_type: "t3.large", node_count: 0 }),
+    );
+    expect(zero.estimate.monthly_cost).toBe(0);
+  });
+
+  it("does not assume a node count, a node type or a fractional node", async () => {
+    const none = await price(
+      rated(rows),
+      resource("aws_eks_node_group", { instance_type: "t3.large" }),
+    );
+    expect(none.estimate).toBeUndefined();
+    expect(none.missing).toBe("Declare the node count. None is assumed.");
+    const half = await price(
+      rated(rows),
+      resource("aws_eks_node_group", { instance_type: "t3.large", node_count: 2.5 }),
+    );
+    expect(half.missing).toBe("Cannot read the node count. Set a whole number.");
+    const untyped = await price(rated(rows), resource("aws_eks_node_group", { node_count: 3 }));
+    expect(untyped.missing).toBe("Missing compute instance type. Resolve attributes.");
+  });
+
+  it("prices GKE nodes per zone, and only when the zones can be read", async () => {
+    const gke = [
+      rate("gcp", "kubernetes", "standard", 1),
+      rate("gcp", "compute", "e2-standard-2", 2),
+    ];
+    const pool = (attributes: object) =>
+      price(
+        rated(gke),
+        resource("google_container_node_pool", {
+          machine_type: "e2-standard-2",
+          node_count: 2,
+          ...attributes,
+        }),
+      );
+    const zonal = await pool({ zone: "us-central1-a" });
+    expect(zonal.estimate.monthly_cost).toBe(2 * 1460);
+    const spread = await pool({
+      zone: "us-central1",
+      node_locations: ["us-central1-a", "us-central1-b", "us-central1-c"],
+    });
+    expect(spread.estimate.monthly_cost).toBe(6 * 1460);
+    expect(spread.estimate.notes).toContain("6 nodes priced: 2 in each of 3 zones");
+    const unreadable =
+      "GKE counts nodes per zone and the zones cannot be read here. Use a zonal location, or a node pool with node_locations.";
+    for (const attributes of [
+      { zone: "us-central1" },
+      {},
+      { zone: "us-central1-a", node_locations: "${var.zones}" },
+      { zone: "us-central1", node_locations: [] },
+    ]) {
+      const regional = await pool(attributes);
+      expect(regional.estimate).toBeUndefined();
+      expect(regional.missing).toBe(unreadable);
+    }
+    // A cluster's own node count is per zone too, and a removed default pool has no nodes.
+    const cluster = (attributes: object) =>
+      price(
+        rated(gke),
+        resource("google_container_cluster", {
+          machine_type: "e2-standard-2",
+          node_count: 1,
+          ...attributes,
+        }),
+      );
+    expect((await cluster({ zone: "us-central1-a" })).estimate.monthly_cost).toBe(730 + 1460);
+    expect((await cluster({ zone: "us-central1" })).missing).toBe(unreadable);
+    const removed = await cluster({ zone: "us-central1", remove_default_node_pool: true });
+    expect(removed.estimate.monthly_cost).toBe(730);
+    expect(removed.estimate.notes).toContain(
+      "Default node pool removed; nodes are priced on their node pools",
+    );
+  });
 });
 
 describe("internet egress", () => {

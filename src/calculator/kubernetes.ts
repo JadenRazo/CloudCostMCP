@@ -6,6 +6,88 @@ import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { calculateComputeCost } from "./compute.js";
 import { Unavailable } from "../pricing/policy.js";
 
+const GKE_TYPES = new Set(["google_container_cluster", "google_container_node_pool"]);
+const ZONE = /^[a-z]+-[a-z]+\d+-[a-z]$/;
+
+/**
+ * How many zones a GKE node count applies to. GKE counts nodes per zone, so a
+ * count is priced only when the zones can be read: a zonal location, or a node
+ * pool's own node_locations. A regional location runs nodes in zones this tool
+ * cannot see, and one zone is not assumed.
+ */
+function gkeZones(resource: ParsedResource): number {
+  const locations: unknown = resource.attributes.node_locations;
+  if (
+    resource.type === "google_container_node_pool" &&
+    Array.isArray(locations) &&
+    locations.length > 0 &&
+    locations.every((zone) => typeof zone === "string" && ZONE.test(zone))
+  )
+    return new Set(locations).size;
+  const location: unknown = resource.attributes.zone;
+  if (locations === undefined && typeof location === "string" && ZONE.test(location)) return 1;
+  throw new Unavailable(
+    "GKE counts nodes per zone and the zones cannot be read here. Use a zonal location, or a node pool with node_locations.",
+  );
+}
+
+/**
+ * Prices a node group or node pool: one node's compute, times the declared
+ * node count. The count is never assumed. A group priced as one node would be
+ * reported as a complete price.
+ */
+export async function calculateNodeGroupCost(
+  resource: ParsedResource,
+  targetProvider: CloudProvider,
+  targetRegion: string,
+  pricingEngine: PricingEngine,
+  monthlyHours: number = 730,
+): Promise<CostEstimate> {
+  const declared: unknown = resource.attributes.node_count ?? resource.attributes.min_node_count;
+  if (declared === undefined || declared === null)
+    throw new Unavailable("Declare the node count. None is assumed.");
+  if (typeof declared !== "number" || !Number.isInteger(declared) || declared < 0)
+    throw new Unavailable("Cannot read the node count. Set a whole number.");
+  const zones = declared > 0 && GKE_TYPES.has(resource.type) ? gkeZones(resource) : 1;
+  const nodes = declared * zones;
+
+  const node = await calculateComputeCost(
+    resource,
+    targetProvider,
+    targetRegion,
+    pricingEngine,
+    monthlyHours,
+  );
+  // Multiply the unrounded line items, so cents do not drift with the count.
+  const perNode = node.breakdown.reduce((sum, item) => sum + item.monthly_cost, 0);
+  const notes = [...node.notes];
+  if (resource.attributes.node_count === undefined)
+    notes.push(`Node count not declared; priced at the autoscaling minimum of ${declared}`);
+  notes.push(
+    zones > 1
+      ? `${nodes} nodes priced: ${declared} in each of ${zones} zones`
+      : `${nodes} nodes priced`,
+  );
+  if (resource.attributes.max_node_count !== undefined)
+    notes.push("Autoscaling above this count is not priced");
+
+  return makeCostEstimate({
+    resource,
+    provider: targetProvider,
+    region: targetRegion,
+    monthlyCost: perNode * nodes,
+    breakdown: node.breakdown.map((item) => ({
+      ...item,
+      description: `${nodes}x ${item.description}`,
+      quantity: item.quantity * nodes,
+      monthly_cost: item.monthly_cost * nodes,
+    })),
+    confidence: node.confidence,
+    notes,
+    pricingSource: node.pricing_source,
+  });
+}
+
 /**
  * Calculates the monthly cost for a Kubernetes cluster (EKS/AKS/GKE).
  *
@@ -50,7 +132,15 @@ export async function calculateKubernetesCost(
   }
 
   // Optional: node group cost if node_count is embedded in cluster attributes.
-  const nodeCount = resource.attributes.node_count ?? resource.attributes.min_node_count;
+  // A GKE cluster whose default pool is removed has no nodes of its own, and a
+  // GKE count is per zone.
+  const removed = resource.attributes.remove_default_node_pool === true;
+  if (removed) notes.push("Default node pool removed; nodes are priced on their node pools");
+  const perZone = removed
+    ? undefined
+    : (resource.attributes.node_count ?? resource.attributes.min_node_count);
+  const zones = perZone && perZone > 0 && GKE_TYPES.has(resource.type) ? gkeZones(resource) : 1;
+  const nodeCount = perZone === undefined ? undefined : perZone * zones;
 
   if (nodeCount && nodeCount > 0) {
     const nodeInstanceType =

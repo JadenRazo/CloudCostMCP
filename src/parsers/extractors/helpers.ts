@@ -62,6 +62,7 @@ const COST_INPUTS = new Set([
   "multi_az",
   "node_count",
   "min_node_count",
+  "remove_default_node_pool",
   "memory_size",
   "timeout",
   "read_capacity",

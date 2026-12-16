@@ -7,7 +7,7 @@ import { calculateComputeCost } from "./compute.js";
 import { calculateDatabaseCost } from "./database.js";
 import { calculateStorageCost } from "./storage.js";
 import { calculateNatGatewayCost, calculateLoadBalancerCost } from "./network.js";
-import { calculateKubernetesCost } from "./kubernetes.js";
+import { calculateKubernetesCost, calculateNodeGroupCost } from "./kubernetes.js";
 import { calculateLambdaCost, calculateDynamoDbCost, calculateSqsCost } from "./serverless.js";
 import {
   calculateElastiCacheCost,
@@ -55,6 +55,13 @@ const COMPUTE_TYPES = new Set([
   "azurerm_kubernetes_cluster_node_pool",
   "google_container_node_pool",
   "compute_node",
+]);
+
+// Priced as one node's compute times the declared node count.
+const NODE_GROUP_TYPES = new Set([
+  "aws_eks_node_group",
+  "azurerm_kubernetes_cluster_node_pool",
+  "google_container_node_pool",
 ]);
 
 const DATABASE_TYPES = new Set([
@@ -296,6 +303,16 @@ export class CostEngine {
       targetProvider,
       targetRegion,
     });
+
+    if (NODE_GROUP_TYPES.has(type)) {
+      return calculateNodeGroupCost(
+        resource,
+        targetProvider,
+        targetRegion,
+        this.pricingEngine,
+        this.monthlyHours,
+      );
+    }
 
     if (COMPUTE_TYPES.has(type)) {
       return calculateComputeCost(

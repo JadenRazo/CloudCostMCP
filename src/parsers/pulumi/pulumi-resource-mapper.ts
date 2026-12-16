@@ -164,7 +164,7 @@ function extractAttributes(
 
     case "aws:lb/loadBalancer:LoadBalancer":
       return {
-        lb_type: asString(props.loadBalancerType) ?? "application",
+        load_balancer_type: asString(props.loadBalancerType) ?? "application",
       };
 
     case "aws:ec2/natGateway:NatGateway":

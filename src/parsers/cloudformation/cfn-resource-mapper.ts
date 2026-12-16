@@ -93,7 +93,7 @@ function extractAttributes(
 
     case "AWS::ElasticLoadBalancingV2::LoadBalancer":
       return {
-        lb_type: inputs.text("lb_type", props.Type) ?? "application",
+        load_balancer_type: inputs.text("load_balancer_type", props.Type) ?? "application",
       };
 
     case "AWS::EC2::NatGateway":

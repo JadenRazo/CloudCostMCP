@@ -410,3 +410,18 @@ describe("Pulumi values that cannot be read", () => {
     expect(warnings).toEqual([]);
   });
 });
+
+describe("Pulumi load balancer type", () => {
+  it("stores the declared type under the key the calculator reads", () => {
+    const result = mapPulumiResource(
+      {
+        urn: "urn:pulumi:prod::myproject::aws:lb/loadBalancer:LoadBalancer::edge",
+        type: "aws:lb/loadBalancer:LoadBalancer",
+        id: "edge",
+        inputs: { loadBalancerType: "network" },
+      },
+      [],
+    );
+    expect(result?.attributes.load_balancer_type).toBe("network");
+  });
+});
