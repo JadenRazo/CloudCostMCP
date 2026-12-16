@@ -274,6 +274,55 @@ describe("CloudFormationParser", () => {
     });
   });
 
+  describe("properties that cannot be read", () => {
+    const database = (properties: object) => [
+      {
+        path: "stack.json",
+        content: JSON.stringify({
+          AWSTemplateFormatVersion: "2010-09-09",
+          Parameters: { IsProd: { Type: "String", Default: "true" } },
+          Resources: {
+            Database: {
+              Type: "AWS::RDS::DBInstance",
+              Properties: { DBInstanceClass: "db.r5.large", Engine: "postgres", ...properties },
+            },
+          },
+        }),
+      },
+    ];
+
+    it("names a reference instead of pricing a default in its place", async () => {
+      // A reference is not resolved, even to a parameter that has a default.
+      const result = await parser.parse(
+        database({
+          AllocatedStorage: { Ref: "Size" },
+          MultiAZ: { "Fn::If": ["IsProd", true, false] },
+        }),
+      );
+      expect(result.resources[0].attributes.unreadable).toEqual(["storage_size_gb", "multi_az"]);
+      expect(result.parse_warnings).toContain(
+        'Resource "Database" has storage_size_gb, multi_az that could not be read, so it is left unpriced. Write a literal value or supply its variable.',
+      );
+      const engine = await parser.parse(database({ Engine: { Ref: "Engine" } }));
+      expect(engine.resources[0].attributes.unreadable).toEqual(["engine"]);
+    });
+
+    it("reads literal values and leaves an absent property alone", async () => {
+      const written = await parser.parse(database({ AllocatedStorage: "100", MultiAZ: "false" }));
+      expect(written.resources[0].attributes).toMatchObject({
+        storage_size_gb: 100,
+        multi_az: false,
+      });
+      expect(written.resources[0].attributes.unreadable).toBeUndefined();
+      const absent = await parser.parse(database({}));
+      expect(absent.resources[0].attributes.unreadable).toBeUndefined();
+      for (const result of [written, absent])
+        expect(result.parse_warnings).not.toContainEqual(
+          expect.stringContaining("could not be read"),
+        );
+    });
+  });
+
   describe("format detector integration", () => {
     it("auto-detects CloudFormation via detectFormat", () => {
       const files = [{ path: "stack.yaml", content: YAML_TEMPLATE }];

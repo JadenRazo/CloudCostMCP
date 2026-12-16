@@ -402,3 +402,87 @@ describe("extractResources", () => {
     expect(results).toHaveLength(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Cost inputs that were written but cannot be read
+// ---------------------------------------------------------------------------
+
+describe("cost inputs that cannot be read", () => {
+  const extract = (
+    attributes: Record<string, unknown>,
+    variables: Record<string, unknown> = {},
+  ) => {
+    const warnings: string[] = [];
+    const [resource] = extractResources(
+      {
+        resource: {
+          aws_db_instance: {
+            main: [{ instance_class: "db.t3.micro", engine: "mysql", ...attributes }],
+          },
+        },
+      },
+      variables,
+      "main.tf",
+      {},
+      warnings,
+    );
+    return { attributes: resource.attributes, warnings };
+  };
+  const warning = (names: string) =>
+    `Resource "aws_db_instance.main" has ${names} that could not be read, so it is left unpriced. Write a literal value or supply its variable.`;
+
+  it("names an unset variable, a local and an expression instead of dropping them", () => {
+    for (const value of ["${var.ha}", "${local.is_prod}", '${var.env == "prod"}', "yes"]) {
+      const { attributes, warnings } = extract({ multi_az: value });
+      expect(attributes.unreadable).toEqual(["multi_az"]);
+      expect(warnings).toEqual([warning("multi_az")]);
+    }
+    const both = extract({ allocated_storage: "${var.size}", multi_az: "${var.ha}" });
+    expect(both.attributes.unreadable).toEqual(["storage_size_gb", "multi_az"]);
+    expect(both.warnings).toEqual([warning("storage_size_gb, multi_az")]);
+  });
+
+  it("reads the value once its variable is supplied", () => {
+    const { attributes, warnings } = extract(
+      { allocated_storage: "${var.size}", multi_az: "${var.ha}" },
+      { size: 100, ha: true },
+    );
+    expect(attributes).toMatchObject({ storage_size_gb: 100, multi_az: true });
+    expect(attributes.unreadable).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  it("reads a null argument, or a variable set to null, as not written", () => {
+    const { attributes, warnings } = extract(
+      { allocated_storage: "${var.size}", multi_az: null },
+      { size: null },
+    );
+    expect(attributes.unreadable).toBeUndefined();
+    expect(attributes.storage_size_gb).toBeUndefined();
+    expect(attributes.multi_az).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  it("does not hold a resource back for an input no calculator reads", () => {
+    const { attributes, warnings } = extract({ iops: "${var.iops}", allocated_storage: 20 });
+    expect(attributes.unreadable).toBeUndefined();
+    expect(attributes.storage_size_gb).toBe(20);
+    expect(warnings).toEqual([]);
+  });
+
+  it("marks every copy of a counted resource and warns once", () => {
+    const warnings: string[] = [];
+    const resources = extractResources(
+      { resource: { aws_ebs_volume: { data: [{ count: 2, size: "${var.size}", type: "gp3" }] } } },
+      {},
+      "main.tf",
+      {},
+      warnings,
+    );
+    expect(resources.map((r) => r.attributes.unreadable)).toEqual([
+      ["storage_size_gb"],
+      ["storage_size_gb"],
+    ]);
+    expect(warnings).toHaveLength(1);
+  });
+});

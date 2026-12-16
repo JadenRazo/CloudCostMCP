@@ -145,6 +145,16 @@ describe("gcpExtractors", () => {
       expect(attrs.data_cache_enabled).toBe(true);
     });
 
+    it("keeps the availability type as written, for the calculator to judge", () => {
+      const of = (availability_type: unknown) =>
+        extract({ settings: [{ tier: "db-n1-standard-1", availability_type }] }).availability_type;
+      expect(of("REGIONAL")).toBe("REGIONAL");
+      expect(of("${var.availability}")).toBe("${var.availability}");
+      expect(extract({ settings: [{ tier: "db-n1-standard-1" }] })).not.toHaveProperty(
+        "availability_type",
+      );
+    });
+
     it("should handle MySQL engine", () => {
       const block = {
         settings: [{ tier: "db-n1-standard-1" }],

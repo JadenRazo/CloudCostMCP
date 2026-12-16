@@ -26,6 +26,9 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     const settings = firstBlock(block, "settings");
     const attrs: ResourceAttributes = {};
     if (str(settings["tier"])) attrs.tier = str(settings["tier"]);
+    // Kept as written. The calculator prices a ZONAL instance only.
+    if (settings["availability_type"] !== undefined)
+      attrs.availability_type = settings["availability_type"];
     if (str(block["database_version"])) attrs.engine = str(block["database_version"]);
     if (str(block["region"])) attrs.region_attr = str(block["region"]);
     const dataCacheConfig = firstBlock(settings, "data_cache_config");

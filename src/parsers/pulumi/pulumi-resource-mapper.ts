@@ -1,5 +1,5 @@
 import type { CloudProvider, ParsedResource } from "../../types/resources.js";
-import { num as asNumber } from "../extractors/helpers.js";
+import { num as asNumber, reader, noteUnreadable, type Reader } from "../extractors/helpers.js";
 import type { PulumiResource } from "./pulumi-types.js";
 
 /** Map from Pulumi resource type to { internal type, provider }. */
@@ -55,7 +55,9 @@ export function mapPulumiResource(
   const name = extractNameFromUrn(resource.urn);
   const merged = mergeInputsOutputs(resource);
   const region = extractRegion(merged, mapping.provider);
-  const attributes = extractAttributes(resource.type, merged);
+  const inputs = reader();
+  const attributes = extractAttributes(resource.type, merged, inputs);
+  noteUnreadable(attributes, inputs.unreadable, resource.id ?? name, warnings);
   const tags = extractTags(merged);
 
   return {
@@ -133,6 +135,7 @@ function extractRegion(props: Record<string, unknown>, provider: CloudProvider):
 function extractAttributes(
   pulumiType: string,
   props: Record<string, unknown>,
+  inputs: Reader,
 ): Record<string, unknown> {
   switch (pulumiType) {
     case "aws:ec2/instance:Instance":
@@ -145,8 +148,8 @@ function extractAttributes(
       return {
         instance_type: asString(props.instanceClass),
         engine: asString(props.engine),
-        storage_size_gb: asNumber(props.allocatedStorage),
-        multi_az: asBoolean(props.multiAz),
+        storage_size_gb: inputs.number("storage_size_gb", props.allocatedStorage),
+        multi_az: inputs.flag("multi_az", props.multiAz),
       };
 
     case "aws:s3/bucket:Bucket":
@@ -155,7 +158,7 @@ function extractAttributes(
     case "aws:ebs/volume:Volume":
       return {
         storage_type: asString(props.type),
-        storage_size_gb: asNumber(props.size),
+        storage_size_gb: inputs.number("storage_size_gb", props.size),
         iops: asNumber(props.iops),
       };
 
@@ -172,15 +175,15 @@ function extractAttributes(
 
     case "aws:lambda/function:Function":
       return {
-        memory_size: asNumber(props.memorySize),
-        timeout: asNumber(props.timeout),
+        memory_size: inputs.number("memory_size", props.memorySize),
+        timeout: inputs.number("timeout", props.timeout),
       };
 
     case "aws:dynamodb/table:Table":
       return {
         billing_mode: asString(props.billingMode) ?? "PROVISIONED",
-        read_capacity: asNumber(props.readCapacity),
-        write_capacity: asNumber(props.writeCapacity),
+        read_capacity: inputs.number("read_capacity", props.readCapacity),
+        write_capacity: inputs.number("write_capacity", props.writeCapacity),
       };
 
     case "aws:route53/zone:Zone":
@@ -230,6 +233,8 @@ function extractAttributes(
       return {
         engine: asString(props.databaseVersion),
         tier: asString((props.settings as Record<string, unknown> | undefined)?.tier),
+        availability_type: (props.settings as Record<string, unknown> | undefined)
+          ?.availabilityType,
       };
 
     case "gcp:storage:Bucket":
@@ -239,13 +244,13 @@ function extractAttributes(
 
     case "gcp:container:Cluster":
       return {
-        node_count: asNumber(props.initialNodeCount),
+        node_count: inputs.number("node_count", props.initialNodeCount),
       };
 
     case "gcp:cloudfunctions:Function":
       return {
-        memory_size: asNumber(props.availableMemoryMb),
-        timeout: asNumber(props.timeout),
+        memory_size: inputs.number("memory_size", props.availableMemoryMb),
+        timeout: inputs.number("timeout", props.timeout),
       };
 
     case "gcp:dns:ManagedZone":
@@ -275,11 +280,4 @@ function extractTags(props: Record<string, unknown>): Record<string, string> {
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
-}
-
-function asBoolean(value: unknown): boolean | undefined {
-  if (typeof value === "boolean") return value;
-  if (value === "true") return true;
-  if (value === "false") return false;
-  return undefined;
 }

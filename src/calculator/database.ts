@@ -68,6 +68,17 @@ export async function calculateDatabaseCost(
     "";
 
   const isMultiAz = readMultiAz(resource.attributes.multi_az);
+  // Cloud SQL regional availability bills a standby, which is not modeled.
+  // Anything but ZONAL, an unresolved value included, is not priced as zonal.
+  const availability: unknown = resource.attributes.availability_type;
+  if (
+    availability !== undefined &&
+    availability !== null &&
+    (typeof availability !== "string" || availability.trim().toUpperCase() !== "ZONAL")
+  )
+    throw new Unavailable(
+      "Cloud SQL regional availability is not priced. Only ZONAL instances are.",
+    );
   const allocatedStorageGb =
     (resource.attributes.allocated_storage as number | undefined) ??
     resource.attributes.storage_size_gb ??

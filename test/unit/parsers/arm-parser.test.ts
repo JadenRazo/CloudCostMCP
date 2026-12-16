@@ -450,3 +450,46 @@ describe("ArmParser", () => {
     });
   });
 });
+
+describe("ARM properties that cannot be read", () => {
+  const disk = (diskSizeGB: unknown, parameters: object = {}) => [
+    {
+      path: "azuredeploy.json",
+      content: JSON.stringify({
+        $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        contentVersion: "1.0.0.0",
+        parameters,
+        resources: [
+          {
+            type: "Microsoft.Compute/disks",
+            apiVersion: "2023-04-02",
+            name: "dataDisk",
+            location: "eastus",
+            sku: { name: "Premium_LRS" },
+            properties: { diskSizeGB },
+          },
+        ],
+      }),
+    },
+  ];
+
+  it("resolves a size parameter that has a value", async () => {
+    const result = await parser.parse(
+      disk("[parameters('diskSize')]", { diskSize: { type: "int", defaultValue: 256 } }),
+    );
+    expect(result.resources[0].attributes.storage_size_gb).toBe(256);
+    expect(result.resources[0].attributes.unreadable).toBeUndefined();
+  });
+
+  it("names a size it cannot resolve instead of pricing a default", async () => {
+    for (const size of ["[parameters('missing')]", "[mul(parameters('n'), 2)]"]) {
+      const result = await parser.parse(disk(size));
+      expect(result.resources[0].attributes.unreadable).toEqual(["storage_size_gb"]);
+      expect(result.parse_warnings).toContain(
+        'Resource "dataDisk" has storage_size_gb that could not be read, so it is left unpriced. Write a literal value or supply its variable.',
+      );
+    }
+    const absent = await parser.parse(disk(undefined));
+    expect(absent.resources[0].attributes.unreadable).toBeUndefined();
+  });
+});

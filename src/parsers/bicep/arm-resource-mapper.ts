@@ -1,5 +1,5 @@
 import type { ParsedResource } from "../../types/resources.js";
-import { num as asNumber } from "../extractors/helpers.js";
+import { reader, noteUnreadable, type Reader } from "../extractors/helpers.js";
 import type { ArmResource } from "./arm-types.js";
 
 /** Map from ARM resource type (case-insensitive key) to internal Terraform-style type. */
@@ -42,7 +42,15 @@ export function mapArmResource(
   const resolvedLocation = resolveParam(resource.location, parameters);
   const effectiveRegion = typeof resolvedLocation === "string" ? resolvedLocation : region;
 
-  const attributes = extractAttributes(resource.type.toLowerCase(), props, resource, parameters);
+  const inputs = reader();
+  const attributes = extractAttributes(
+    resource.type.toLowerCase(),
+    props,
+    resource,
+    parameters,
+    inputs,
+  );
+  noteUnreadable(attributes, inputs.unreadable, resource.name, warnings);
 
   return {
     id: resource.name,
@@ -75,6 +83,7 @@ function extractAttributes(
   props: Record<string, unknown>,
   resource: ArmResource,
   parameters: Record<string, unknown>,
+  inputs: Reader,
 ): Record<string, unknown> {
   switch (armTypeLower) {
     case "microsoft.compute/virtualmachines": {
@@ -90,7 +99,10 @@ function extractAttributes(
       const diskProps = props;
       return {
         sku: resource.sku?.name,
-        storage_size_gb: asNumber(diskProps.diskSizeGB),
+        storage_size_gb: inputs.number(
+          "storage_size_gb",
+          resolveParam(diskProps.diskSizeGB, parameters),
+        ),
       };
     }
 
@@ -98,7 +110,10 @@ function extractAttributes(
       const storage = props.storage as Record<string, unknown> | undefined;
       return {
         sku: resource.sku?.name,
-        storage_size_gb: asNumber(storage?.storageSizeGB),
+        storage_size_gb: inputs.number(
+          "storage_size_gb",
+          resolveParam(storage?.storageSizeGB, parameters),
+        ),
       };
     }
 
@@ -128,7 +143,7 @@ function extractAttributes(
       const pools = props.agentPoolProfiles as Array<Record<string, unknown>> | undefined;
       const firstPool = pools?.[0];
       return {
-        node_count: asNumber(firstPool?.count),
+        node_count: inputs.number("node_count", resolveParam(firstPool?.count, parameters)),
         vm_size: typeof firstPool?.vmSize === "string" ? firstPool.vmSize : undefined,
       };
     }

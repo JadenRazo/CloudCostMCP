@@ -3,7 +3,7 @@ import { detectProvider } from "./provider-detector.js";
 import { substituteVariables } from "./variable-resolver.js";
 import { coerceToString } from "./extractors/helpers.js";
 import { logger } from "../logger.js";
-import { str, num } from "./extractors/helpers.js";
+import { str, num, withoutNulls, unreadableKeys, noteUnreadable } from "./extractors/helpers.js";
 import type { AttributeExtractor } from "./extractors/helpers.js";
 import { awsExtractors } from "./extractors/aws-extractor.js";
 import { azureExtractors } from "./extractors/azure-extractor.js";
@@ -237,10 +237,13 @@ export function extractResources(
 
       // Extract cost-relevant attributes using per-type extractor or generic
       const extractor = extractors[resourceType];
-      const attributes: ResourceAttributes = extractor ? extractor(block) : {};
+      const attributes: ResourceAttributes = extractor
+        ? extractor(withoutNulls(block) as Record<string, unknown>)
+        : {};
 
       const tags = extractTags(block);
       const baseId = `${resourceType}.${resourceName}`;
+      noteUnreadable(attributes, unreadableKeys(attributes), baseId, warnings);
 
       // ------------------------------------------------------------------
       // Expand count / for_each

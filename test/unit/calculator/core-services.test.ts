@@ -280,6 +280,21 @@ describe("database", () => {
     expect(unpriced.missing).toMatch(/^Supply aws\/us-east-1\/storage\/st1\/ in /);
   });
 
+  it("does not price a regional Cloud SQL instance as a zonal one", async () => {
+    const zonal = await price(rated(rows), db({ engine: "mysql" }));
+    for (const availability_type of ["ZONAL", " zonal "]) {
+      const same = await price(rated(rows), db({ engine: "mysql", availability_type }));
+      expect(same.estimate.monthly_cost).toBe(zonal.estimate.monthly_cost);
+    }
+    for (const availability_type of ["REGIONAL", "${var.availability}", "", 1]) {
+      const regional = await price(rated(rows), db({ engine: "mysql", availability_type }));
+      expect(regional.estimate).toBeUndefined();
+      expect(regional.missing).toBe(
+        "Cloud SQL regional availability is not priced. Only ZONAL instances are.",
+      );
+    }
+  });
+
   it("takes the engine from a resource type that names it", async () => {
     const { estimate } = await price(
       rated([rate("azure", "database", "Standard_D2s_v3", 2, "postgres")]),
@@ -570,5 +585,47 @@ describe("internet egress", () => {
     );
     expect(unknown.estimate).toBeUndefined();
     expect(unknown.missing).toMatch(/^Supply aws\/us-east-1\/component\/EGRESS_GB\/ in /);
+  });
+});
+
+describe("inputs a parser could not read", () => {
+  const rows = [
+    rate("aws", "database", "db.t3.micro", 2, "mysql"),
+    rate("aws", "storage", "gp3", 7),
+  ];
+  const reason = (names: string) =>
+    "Cannot read " + names + ". Write a literal value or supply its variable.";
+
+  it("leaves the resource unpriced and names the inputs, whatever its type", async () => {
+    const database = await price(
+      rated(rows),
+      resource("aws_db_instance", {
+        instance_type: "db.t3.micro",
+        engine: "mysql",
+        unreadable: ["storage_size_gb", "multi_az"],
+      }),
+    );
+    expect(database.estimate).toBeUndefined();
+    expect(database.missing).toBe(reason("storage_size_gb, multi_az"));
+    expect(database.breakdown.coverage?.complete).toBe(false);
+    const volume = await price(
+      rated(rows),
+      resource("aws_ebs_volume", { storage_type: "gp3", unreadable: ["storage_size_gb"] }),
+    );
+    expect(volume.estimate).toBeUndefined();
+    expect(volume.missing).toBe(reason("storage_size_gb"));
+  });
+
+  it("repeats attribute names only, and ignores an empty list", async () => {
+    const odd = await price(
+      rated(rows),
+      resource("aws_ebs_volume", { storage_type: "gp3", unreadable: ["<b>x</b>", 7] }),
+    );
+    expect(odd.missing).toBe(reason("a cost input"));
+    const none = await price(
+      rated(rows),
+      resource("aws_ebs_volume", { storage_type: "gp3", storage_size_gb: 10, unreadable: [] }),
+    );
+    expect(none.estimate.monthly_cost).toBe(70);
   });
 });

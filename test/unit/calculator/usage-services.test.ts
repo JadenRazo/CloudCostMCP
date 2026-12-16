@@ -100,9 +100,15 @@ describe("cache and CDN", () => {
       "ELASTICACHE_NODE_PRICES:cache.t3.micro": 0.5,
       "ELASTICACHE_NODE_PRICES:cache.m5.large": 1,
     });
-    expect(
-      (await price(rated(rows), resource("aws_elasticache_cluster", {}))).estimate.monthly_cost,
-    ).toBe(365);
+    const one = await price(
+      rated(rows),
+      resource("aws_elasticache_cluster", { instance_type: "cache.t3.micro" }),
+    );
+    expect(one.estimate.monthly_cost).toBe(365);
+    // A node in a replication group takes its type from the group: not guessed.
+    const undeclared = await price(rated(rows), resource("aws_elasticache_cluster", {}));
+    expect(undeclared.estimate).toBeUndefined();
+    expect(undeclared.missing).toBe("Declare the cache node type. None is assumed.");
     const two = await price(
       rated(rows),
       resource("aws_elasticache_cluster", { instance_type: "cache.m5.large", node_count: 2 }),

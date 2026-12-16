@@ -442,7 +442,9 @@ it("routes service calculators through exact regional component rows", () =>
             ? { sku: "basic" }
             : type === "aws_db_instance"
               ? { instance_class: "db.t3.micro", engine: "mysql" }
-              : {},
+              : type === "aws_elasticache_cluster"
+                ? { instance_type: "cache.t3.micro" }
+                : {},
       }));
       const result = await new CostEngine(make(rows), DEFAULT_CONFIG).calculateBreakdown(
         resources,

@@ -1,4 +1,4 @@
-import { component } from "../pricing/policy.js";
+import { component, Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -23,7 +23,10 @@ export function calculateElastiCacheCost(
   const notes: string[] = [];
   const breakdown: CostLineItem[] = [];
 
-  const nodeType = resource.attributes.instance_type ?? "cache.t3.micro";
+  // A node that joins a replication group takes its type from the group, which
+  // this tool cannot see. The type is declared or the node is left unpriced.
+  const nodeType = resource.attributes.instance_type;
+  if (!nodeType) throw new Unavailable("Declare the cache node type. None is assumed.");
   const numNodes = resource.attributes.node_count ?? 1;
   const engine = resource.attributes.engine ?? "redis";
 

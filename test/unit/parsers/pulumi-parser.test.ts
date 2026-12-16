@@ -379,3 +379,34 @@ describe("format detector — Pulumi", () => {
     }
   });
 });
+
+describe("Pulumi values that cannot be read", () => {
+  const database = (inputs: Record<string, unknown>): PulumiResource => ({
+    urn: "urn:pulumi:prod::myproject::aws:rds/instance:Instance::main",
+    type: "aws:rds/instance:Instance",
+    id: "db-main",
+    inputs: { instanceClass: "db.t3.micro", engine: "mysql", ...inputs },
+  });
+
+  it("names a value that is not a number or a boolean, such as a secret", () => {
+    const warnings: string[] = [];
+    const secret = { "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270" };
+    const result = mapPulumiResource(
+      database({ allocatedStorage: 100, multiAz: secret }),
+      warnings,
+    );
+    expect(result?.attributes.unreadable).toEqual(["multi_az"]);
+    expect(result?.attributes.storage_size_gb).toBe(100);
+    expect(warnings).toEqual([
+      'Resource "db-main" has multi_az that could not be read, so it is left unpriced. Write a literal value or supply its variable.',
+    ]);
+  });
+
+  it("leaves a readable or absent value alone", () => {
+    const warnings: string[] = [];
+    const result = mapPulumiResource(database({ allocatedStorage: "100" }), warnings);
+    expect(result?.attributes.storage_size_gb).toBe(100);
+    expect(result?.attributes.unreadable).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+});

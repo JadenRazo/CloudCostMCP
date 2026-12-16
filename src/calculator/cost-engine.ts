@@ -276,6 +276,18 @@ export class CostEngine {
   ): Promise<CostEstimate> {
     if (!Number.isFinite(this.monthlyHours) || this.monthlyHours <= 0)
       throw new Unavailable("Set positive monthly hours.");
+    // A parser could not read these cost inputs. No default stands in for them.
+    const unreadable: unknown = resource.attributes.unreadable;
+    if (Array.isArray(unreadable) && unreadable.length > 0) {
+      const names = unreadable.filter(
+        (name): name is string => typeof name === "string" && /^[a-z0-9_]{1,40}$/.test(name),
+      );
+      throw new Unavailable(
+        "Cannot read " +
+          (names.join(", ") || "a cost input") +
+          ". Write a literal value or supply its variable.",
+      );
+    }
     const type = resource.type;
 
     logger.debug("CostEngine.calculateCost", {
