@@ -1,41 +1,69 @@
 import type { ParsedResource } from "../types/index.js";
 
+const CLUSTER_REFERENCE =
+  /^\$\{google_container_cluster\.([\w-]+)(?:\[[^\]]*\])?\.(?:name|id|self_link)\}$/;
+
 /**
- * Settles what only the whole inventory shows about GKE nodes.
+ * The clusters a node pool's `cluster` argument can mean. A reference names a
+ * cluster resource, in whichever module it was written. A plain name, or the
+ * last part of a cluster id, also has to be in the pool's location.
+ */
+function clustersOf(pool: ParsedResource, clusters: ParsedResource[]): ParsedResource[] {
+  const { cluster: written, zone: location } = pool.attributes as Record<string, unknown>;
+  if (typeof written !== "string") return [];
+  const reference = CLUSTER_REFERENCE.exec(written)?.[1];
+  if (reference) return clusters.filter((cluster) => cluster.name === reference);
+  if (written.includes("${") || typeof location !== "string") return [];
+  const name = written.split("/").pop();
+  return clusters.filter(
+    ({ attributes }) => attributes.cluster_name === name && attributes.zone === location,
+  );
+}
+
+/**
+ * Settles what only the whole inventory shows about GKE nodes, and drops the
+ * names used to do it.
  *
- * A node pool with no node_locations of its own runs in the cluster's zones, so
+ * A node pool with no node_locations of its own runs in its cluster's zones, so
  * its location alone does not say how many zones its count applies to. It is
- * marked unread unless every cluster here is known to add no zones.
+ * marked unread unless its cluster is here and adds no zones.
  *
  * Node pools declared inside a cluster are not priced, so the cluster is marked.
- * A plan or state file (`computed`) lists every pool inside its cluster,
- * separately managed ones included, so there only the excess counts.
+ * A plan, state or stack file (`computed`) can also list a cluster's default
+ * pool and its separately managed ones there. Those are priced on their own.
  */
 export function settleGkeNodes(resources: ParsedResource[], computed = false): void {
   const clusters = resources.filter((r) => r.type === "google_container_cluster");
   const pools = resources.filter((r) => r.type === "google_container_node_pool");
 
-  const addsZones = clusters.some(({ attributes: { node_locations: zones } }) =>
-    Array.isArray(zones) ? zones.length > 0 : zones !== undefined,
-  );
+  const managed = new Map<ParsedResource, Set<unknown>>();
+  const addsZones = ({ attributes: { node_locations: zones } }: ParsedResource) =>
+    Array.isArray(zones) ? zones.length > 0 : zones !== undefined;
   for (const pool of pools) {
-    const own: unknown = pool.attributes.node_locations;
-    if (own !== undefined && !(Array.isArray(own) && own.length === 0)) continue;
-    const { node_locations: _none, ...rest } = pool.attributes;
-    pool.attributes =
-      clusters.length === 0 || addsZones ? { ...rest, node_locations: "cluster" } : rest;
+    const matches = clustersOf(pool, clusters);
+    const { cluster: _cluster, pool_name: name, node_locations: own, ...rest } = pool.attributes;
+    if (name !== undefined)
+      for (const cluster of matches)
+        managed.set(cluster, (managed.get(cluster) ?? new Set()).add(name));
+    if (own !== undefined && !(Array.isArray(own) && own.length === 0))
+      pool.attributes = { ...rest, node_locations: own };
+    else
+      pool.attributes =
+        matches.length === 0 || matches.some(addsZones)
+          ? { ...rest, node_locations: "cluster" }
+          : rest;
   }
 
-  const inline = (cluster: ParsedResource): unknown[] => {
-    const names: unknown = cluster.attributes.inline_node_pools;
-    if (!Array.isArray(names)) return [];
-    return computed ? names.filter((name) => name !== "default-pool") : names;
-  };
-  const total = clusters.reduce((sum, cluster) => sum + inline(cluster).length, 0);
-  const unpriced = computed ? total > pools.length : total > 0;
   for (const cluster of clusters) {
-    const { inline_node_pools: _names, ...rest } = cluster.attributes;
-    cluster.attributes =
-      unpriced && inline(cluster).length > 0 ? { ...rest, inline_node_pools: true } : rest;
+    const { inline_node_pools: names, cluster_name: _name, ...rest } = cluster.attributes;
+    const listed: unknown[] = Array.isArray(names) ? names : [];
+    // The default pool is priced from the cluster's own count, when it has one.
+    const pricedElsewhere = (name: unknown) =>
+      computed &&
+      ((name === "default-pool" && Number(rest.node_count) > 0) ||
+        managed.get(cluster)?.has(name) === true);
+    cluster.attributes = listed.every(pricedElsewhere)
+      ? rest
+      : { ...rest, inline_node_pools: true };
   }
 }

@@ -7,6 +7,7 @@ import { parseTerraformState } from "../../../src/parsers/terraform/state-parser
 import {
   SEVERAL_REGIONS,
   UNREAD_REGION,
+  UNREAD_REGIONS,
   forRegion,
   regionOf,
 } from "../../../src/parsers/region.js";
@@ -104,6 +105,62 @@ describe("region of a configuration", () => {
   });
 });
 
+describe("a region that passing one does not settle", () => {
+  const web = (extra: Record<string, string> = {}, name = "web") =>
+    block('resource "aws_instance" "' + name + '"', { instance_type: '"t3.large"', ...extra });
+  const main = block('provider "aws"', { region: '"eu-west-1"' });
+
+  it("keeps the warning for an aliased provider whose region is unread", async () => {
+    for (const region of ["var.dr_region", "local.dr"]) {
+      const inventory = await hcl(
+        'variable "dr_region" {}\n' +
+          main +
+          block('provider "aws"', { alias: '"dr"', region }) +
+          web() +
+          web({ provider: "aws.dr" }, "dr"),
+      );
+      expect(inventory.parse_warnings).toEqual([UNREAD_REGIONS]);
+      expect(forRegion(inventory, "eu-west-1").parse_warnings).toEqual([UNREAD_REGIONS]);
+    }
+  });
+
+  it("keeps it when resources use different unread places, or one beside a literal", async () => {
+    const warned = async (...places: string[]) =>
+      forRegion(await hcl(places.map((p, i) => disk(p, "d" + i)).join("")), "eastus")
+        .parse_warnings;
+    expect(await warned("local.location", "local.location")).toEqual([]);
+    expect(await warned("local.primary", "local.secondary")).toEqual([UNREAD_REGIONS]);
+    expect(await warned('"eastus"', "local.secondary")).toEqual([UNREAD_REGIONS]);
+    expect(await warned("each.value.location")).toEqual([UNREAD_REGIONS]);
+  });
+
+  it("does not take two unread zones for two regions", async () => {
+    const zones = ["local.azs[0]", "local.azs[1]"].map((zone, i) =>
+      web({ availability_zone: zone }, "w" + i),
+    );
+    const inventory = await hcl(zones.join(""));
+    expect(inventory.parse_warnings).toEqual([UNREAD_REGION]);
+    expect(forRegion(inventory, "eu-west-1").parse_warnings).toEqual([]);
+  });
+
+  it("reads google-beta for the resources that name it", async () => {
+    const beta = block('provider "google-beta"', { region: '"europe-west1"' });
+    const vm = (extra: Record<string, string>) =>
+      block('resource "google_compute_instance" "vm"', {
+        machine_type: '"e2-medium"',
+        ...extra,
+      });
+    const named = await hcl(beta + vm({ provider: "google-beta" }));
+    expect(named.region).toBe("europe-west1");
+    expect(named.parse_warnings).toEqual([]);
+    const google = block('provider "google"', { region: '"us-central1"' });
+    expect((await hcl(google + beta + vm({}))).parse_warnings).toEqual([]);
+    expect((await hcl(google + beta + vm({ provider: "google-beta" }))).parse_warnings).toEqual([
+      SEVERAL_REGIONS,
+    ]);
+  });
+});
+
 describe("region of a plan", () => {
   const change = (type: string, after: object, name = "x") => ({
     address: type + "." + name,
@@ -178,6 +235,72 @@ describe("region of a plan", () => {
       },
     };
     expect(plan([db], used).parse_warnings).toEqual([SEVERAL_REGIONS]);
+  });
+
+  it("reads the region and provider of a plan that only deletes", () => {
+    const deleted = {
+      ...db,
+      provider_name: "registry.terraform.io/hashicorp/azurerm",
+      type: "azurerm_managed_disk",
+      change: { actions: ["delete"], before: { location: "westeurope" }, after: null },
+    };
+    const { before, after } = parseTerraformPlan(
+      JSON.stringify({ format_version: "1.2", resource_changes: [deleted] }),
+    );
+    for (const side of [before, after]) {
+      expect(side.provider).toBe("azure");
+      expect(side.region).toBe("westeurope");
+      expect(side.parse_warnings).toEqual([]);
+    }
+    const aws = { ...db, change: { actions: ["delete"], before: {}, after: null } };
+    expect(plan([aws], configured({ constant_value: "eu-west-1" })).region).toBe("eu-west-1");
+  });
+
+  it("warns when the plan moves resources to another region", () => {
+    const moved = {
+      ...change("aws_ebs_volume", {}),
+      change: {
+        actions: ["delete", "create"],
+        before: { availability_zone: "eu-west-1a" },
+        after: { availability_zone: "us-west-2a" },
+      },
+    };
+    expect(plan([moved]).parse_warnings).toEqual([SEVERAL_REGIONS]);
+  });
+
+  it("ignores a data source's alias, and reads google-beta only where it is named", () => {
+    const west = {
+      "aws.west": {
+        name: "aws",
+        alias: "west",
+        expressions: { region: { constant_value: "us-west-2" } },
+      },
+    };
+    const config = configured({ constant_value: "eu-west-1" }, west).configuration;
+    const using = (mode: string) => ({
+      configuration: {
+        ...config,
+        root_module: { resources: [{ mode, provider_config_key: "aws.west" }] },
+      },
+    });
+    expect(plan([db], using("data")).parse_warnings).toEqual([]);
+    expect(plan([db], using("managed")).parse_warnings).toEqual([SEVERAL_REGIONS]);
+
+    const region = (value: string) => ({ expressions: { region: { constant_value: value } } });
+    const google = {
+      ...change("google_compute_instance", { machine_type: "e2-medium" }),
+      provider_name: "registry.terraform.io/hashicorp/google",
+    };
+    const both = plan([google], {
+      configuration: {
+        provider_config: {
+          google: { name: "google", ...region("europe-west1") },
+          "google-beta": { name: "google-beta", ...region("us-east1") },
+        },
+      },
+    });
+    expect(both.region).toBe("europe-west1");
+    expect(both.parse_warnings).toEqual([]);
   });
 
   it("does not read a nested block as a generic attribute", () => {
@@ -285,6 +408,7 @@ describe("GKE nodes across an inventory", () => {
     inner +
     "}\n";
   const pool = block('resource "google_container_node_pool" "p"', {
+    cluster: "google_container_cluster.c.name",
     location: '"us-central1-a"',
     node_count: "2",
   });
@@ -297,6 +421,21 @@ describe("GKE nodes across an inventory", () => {
     const added = cluster({ node_locations: '["us-central1-b", "us-central1-c"]' });
     expect((await find(added + pool, type)).node_locations).toBe("cluster");
     expect((await find(pool, type)).node_locations).toBe("cluster");
+  });
+
+  it("matches a pool to its own cluster, not to any cluster", async () => {
+    const type = "google_container_node_pool";
+    const at = (name: string, location = '"us-central1-a"') =>
+      block('resource "google_container_node_pool" "p"', { cluster: name, location });
+    const named = cluster({ name: '"shared"' });
+    const own = async (content: string) => (await find(content, type)).node_locations;
+    expect(await own(named + at('"shared"'))).toBeUndefined();
+    expect(await own(named + at('"other"'))).toBe("cluster");
+    expect(await own(named + at('"shared"', '"us-east1-b"'))).toBe("cluster");
+    expect(await own(named + at("data.google_container_cluster.c.name"))).toBe("cluster");
+    expect(await own(named + at("google_container_cluster.c.id"))).toBeUndefined();
+    const helpers = (await find(named + at('"shared"'), type)) as Record<string, unknown>;
+    expect(Object.keys(helpers).sort()).toEqual(["zone"]);
   });
 
   it("marks a cluster that declares node pools inside itself", async () => {
@@ -314,8 +453,19 @@ describe("GKE nodes across an inventory", () => {
       provider: 'provider["registry.terraform.io/hashicorp/google"]',
       instances: [{ attributes }],
     });
-    const held = { location: "us-central1-a", node_locations: [], node_pool: [{ name: "work" }] };
-    const own = { location: "us-central1-a", node_count: 2, node_locations: ["us-central1-a"] };
+    const held = {
+      name: "c",
+      location: "us-central1-a",
+      node_locations: [],
+      node_pool: [{ name: "work" }],
+    };
+    const own = {
+      name: "work",
+      cluster: "c",
+      location: "us-central1-a",
+      node_count: 2,
+      node_locations: ["us-central1-a"],
+    };
     const read = (resources: object[]) =>
       parseTerraformState(JSON.stringify({ version: 4, resources })).resources[0].attributes;
     expect(
@@ -323,5 +473,19 @@ describe("GKE nodes across an inventory", () => {
         .inline_node_pools,
     ).toBeUndefined();
     expect(read([entry("google_container_cluster", held)]).inline_node_pools).toBe(true);
+    // A pool of another cluster, or under another name, does not account for it.
+    for (const other of [{ cluster: "d" }, { name: "extra" }])
+      expect(
+        read([
+          entry("google_container_cluster", held),
+          entry("google_container_node_pool", { ...own, ...other }),
+        ]).inline_node_pools,
+      ).toBe(true);
+    const standard = { ...held, node_pool: [{ name: "default-pool" }] };
+    expect(
+      read([entry("google_container_cluster", { ...standard, initial_node_count: 1 })])
+        .inline_node_pools,
+    ).toBeUndefined();
+    expect(read([entry("google_container_cluster", standard)]).inline_node_pools).toBe(true);
   });
 });

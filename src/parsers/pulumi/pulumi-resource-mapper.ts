@@ -117,16 +117,16 @@ function extractAttributes(
   switch (pulumiType) {
     case "aws:ec2/instance:Instance":
       return {
-        instance_type: asString(props.instanceType),
-        tenancy: asString(props.tenancy) || undefined,
+        instance_type: inputs.text("instance_type", props.instanceType),
+        tenancy: inputs.text("tenancy", props.tenancy) || undefined,
         ami: asString(props.ami),
       };
 
     case "aws:rds/instance:Instance":
       return {
-        instance_type: asString(props.instanceClass),
-        engine: asString(props.engine),
-        storage_type: asString(props.storageType),
+        instance_type: inputs.text("instance_type", props.instanceClass),
+        engine: inputs.text("engine", props.engine),
+        storage_type: inputs.text("storage_type", props.storageType),
         storage_size_gb: inputs.number("storage_size_gb", props.allocatedStorage),
         multi_az: inputs.flag("multi_az", props.multiAz),
       };
@@ -136,14 +136,15 @@ function extractAttributes(
 
     case "aws:ebs/volume:Volume":
       return {
-        storage_type: asString(props.type),
+        storage_type: inputs.text("storage_type", props.type),
         storage_size_gb: inputs.number("storage_size_gb", props.size),
         iops: asNumber(props.iops),
       };
 
     case "aws:lb/loadBalancer:LoadBalancer":
       return {
-        load_balancer_type: asString(props.loadBalancerType) ?? "application",
+        load_balancer_type:
+          inputs.text("load_balancer_type", props.loadBalancerType) ?? "application",
       };
 
     case "aws:ec2/natGateway:NatGateway":
@@ -161,10 +162,10 @@ function extractAttributes(
 
     case "aws:dynamodb/table:Table":
       return {
-        billing_mode: asString(props.billingMode) ?? "PROVISIONED",
+        billing_mode: inputs.text("billing_mode", props.billingMode) ?? "PROVISIONED",
         read_capacity: inputs.number("read_capacity", props.readCapacity),
         write_capacity: inputs.number("write_capacity", props.writeCapacity),
-        table_class: asString(props.tableClass) || undefined,
+        table_class: inputs.text("table_class", props.tableClass) || undefined,
         global_secondary_index_count: countOf(props.globalSecondaryIndexes),
         replica_count: countOf(props.replicas),
       };
@@ -181,13 +182,13 @@ function extractAttributes(
     // Azure
     case "azure:compute:VirtualMachine":
       return {
-        vm_size: asString(props.vmSize),
+        vm_size: inputs.text("vm_size", props.vmSize),
       };
 
     case "azure:containerservice:KubernetesCluster": {
       const pool = firstBlock(props, "defaultNodePool");
       return {
-        vm_size: asString(pool.vmSize),
+        vm_size: inputs.text("vm_size", pool.vmSize),
         node_count: inputs.number("node_count", pool.nodeCount),
         min_node_count: inputs.number("min_node_count", pool.minCount),
       };
@@ -200,13 +201,13 @@ function extractAttributes(
 
     case "azure:storage:Account":
       return {
-        tier: asString(props.accountTier),
-        storage_type: asString(props.accountReplicationType),
+        tier: inputs.text("tier", props.accountTier),
+        storage_type: inputs.text("storage_type", props.accountReplicationType),
       };
 
     case "azure:keyvault:KeyVault":
       return {
-        sku: asString(props.skuName),
+        sku: inputs.text("sku", props.skuName),
       };
 
     case "azure:dns:Zone":
@@ -215,31 +216,31 @@ function extractAttributes(
     // GCP
     case "gcp:compute:Instance":
       return {
-        machine_type: asString(props.machineType),
+        machine_type: inputs.text("machine_type", props.machineType),
       };
 
     case "gcp:sql:DatabaseInstance":
       return {
-        engine: asString(props.databaseVersion),
-        tier: asString((props.settings as Record<string, unknown> | undefined)?.tier),
+        engine: inputs.text("engine", props.databaseVersion),
+        tier: inputs.text("tier", (props.settings as Record<string, unknown> | undefined)?.tier),
         availability_type: (props.settings as Record<string, unknown> | undefined)
           ?.availabilityType,
       };
 
     case "gcp:storage:Bucket":
       return {
-        storage_type: asString(props.storageClass),
+        storage_type: inputs.text("storage_type", props.storageClass),
       };
 
     case "gcp:container:Cluster":
       return {
-        machine_type: asString(firstBlock(props, "nodeConfig").machineType),
+        machine_type: inputs.text("machine_type", firstBlock(props, "nodeConfig").machineType),
         node_count: inputs.number("node_count", props.initialNodeCount),
         remove_default_node_pool: inputs.flag(
           "remove_default_node_pool",
           props.removeDefaultNodePool,
         ),
-        zone: asString(props.location),
+        zone: inputs.text("zone", props.location),
         node_locations: props.nodeLocations,
         inline_node_pools: poolNames(props.nodePools),
       };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseTerraform } from "../../../src/parsers/index.js";
+import { analyzePlan, analyzePlanSchema } from "../../../src/tools/analyze-plan.js";
 import { estimateCost, estimateCostSchema } from "../../../src/tools/estimate-cost.js";
 import { parts, price, rate, rated, type RateRow } from "../../helpers/rates.js";
 
@@ -101,6 +102,16 @@ describe("Pulumi", () => {
     expect((await pulumi("aws:ec2/instance:Instance", instance, large)).missing).toBe(TENANCY);
   });
 
+  it("leaves a setting held as a secret unpriced", async () => {
+    const secret = { "4dabf18193072939515e22adb298388d": "x", ciphertext: "y" };
+    for (const extra of [{ tenancy: secret }, { instanceType: secret }]) {
+      const inputs = { instanceType: "t3.large", ...extra };
+      const { estimate, inventory } = await pulumi("aws:ec2/instance:Instance", inputs, large);
+      expect(estimate).toBeUndefined();
+      expect(inventory.parse_warnings).toHaveLength(1);
+    }
+  });
+
   it("prices an AKS cluster's default pool", async () => {
     const rows = [
       rate("azure", "kubernetes", "standard", 1),
@@ -132,6 +143,14 @@ describe("ARM", () => {
     expect((await account("[variables('places')]")).missing).toBe(reason);
     expect((await account([{}])).missing).not.toBe(reason);
   });
+
+  it("reads a serverless Cosmos DB account", async () => {
+    const account = (capabilities: unknown) =>
+      arm({ type: "Microsoft.DocumentDB/databaseAccounts", properties: { capabilities } }, large);
+    const { inventory } = await account([{ name: "EnableServerless" }]);
+    expect(inventory.resources[0].attributes.capabilities).toEqual(["EnableServerless"]);
+    expect((await account("[variables('c')]")).missing).toMatch(/^Cannot read capabilities\./);
+  });
 });
 
 describe("Terraform", () => {
@@ -160,5 +179,49 @@ describe("Terraform", () => {
     };
     expect((await run()).total_monthly).toBeNull();
     expect((await run("eu-west-1")).total_monthly).toBe(1460);
+  });
+
+  it("stays incomplete when an aliased provider's region is unread, whatever is passed", async () => {
+    const content =
+      'provider "aws" {\n  region = "us-east-1"\n}\n' +
+      'provider "aws" {\n  alias = "dr"\n  region = local.dr\n}\n' +
+      'resource "aws_instance" "dr" {\n  provider = aws.dr\n  instance_type = "t3.large"\n}\n';
+    const engine = rated(large);
+    const files = [{ path: "main.tf", content }];
+    const result = (await estimateCost(
+      estimateCostSchema.parse({ files, provider: "aws", region: "us-east-1" }),
+      engine.pricing,
+      engine.config,
+    )) as { total_monthly: number | null };
+    expect(result.total_monthly).toBeNull();
+  });
+
+  it("prices a plan that only deletes in its own region", async () => {
+    const engine = rated([...large, rate("aws", "compute", "t3.large", 2, undefined, "eu-west-1")]);
+    const plan_json = JSON.stringify({
+      format_version: "1.2",
+      configuration: {
+        provider_config: {
+          aws: { name: "aws", expressions: { region: { constant_value: "eu-west-1" } } },
+        },
+      },
+      resource_changes: [
+        {
+          address: "aws_instance.web",
+          type: "aws_instance",
+          name: "web",
+          provider_name: "registry.terraform.io/hashicorp/aws",
+          change: { actions: ["delete"], before: { instance_type: "t3.large" }, after: null },
+        },
+      ],
+    });
+    const result = await analyzePlan(
+      analyzePlanSchema.parse({ plan_json }),
+      engine.pricing,
+      engine.config,
+    );
+    expect(result.region).toBe("eu-west-1");
+    expect(result.total_before_monthly).toBe(1460);
+    expect(result.total_delta_monthly).toBe(-1460);
   });
 });

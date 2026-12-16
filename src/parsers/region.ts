@@ -11,6 +11,9 @@ export const REGION_DEFAULTS: Record<CloudProvider, string> = {
 
 export const UNREAD_REGION =
   "The region could not be read. Pass a region, write it as a literal or supply its variable.";
+/** Kept when the caller passes a region: one region may not fit every resource. */
+export const UNREAD_REGIONS =
+  "More than one region may be in use and not every one could be read. Every resource is priced in one region. Write each region as a literal or supply its variable.";
 export const SEVERAL_REGIONS =
   "Resources declare more than one region. Every resource is priced in one region, so estimate each region on its own.";
 
@@ -23,11 +26,11 @@ export interface ProviderRegion {
 /** What resources say about where they are. */
 export interface RegionEvidence {
   named: Partial<Record<CloudProvider, Set<string>>>;
-  /** Wrote a place that does not resolve, such as an unset variable or a local. */
-  unreadable: Set<CloudProvider>;
+  /** Places written but not resolved, such as an unset variable or a local. */
+  unreadable: Partial<Record<CloudProvider, Set<string>>>;
   /** Took the place from another resource, which may itself name it. */
   referenced: Set<CloudProvider>;
-  /** Used an aliased provider configuration whose region does not resolve. */
+  /** Used a provider configuration, other than the main one, whose region does not resolve. */
   unreadableAlias: Set<CloudProvider>;
   /** Regions of aliased provider configurations, keyed as in "aws.west". */
   aliases: Map<string, ProviderRegion>;
@@ -36,7 +39,7 @@ export interface RegionEvidence {
 export function regionEvidence(aliases = new Map<string, ProviderRegion>()): RegionEvidence {
   return {
     named: {},
-    unreadable: new Set(),
+    unreadable: {},
     referenced: new Set(),
     unreadableAlias: new Set(),
     aliases,
@@ -48,6 +51,12 @@ const PLACE_KEYS: Record<CloudProvider, readonly string[]> = {
   azure: ["location"],
   gcp: ["zone", "region", "location"],
 };
+
+// A zone lies inside a region, so two unread zones do not show two regions.
+const ZONE_KEYS = new Set(["zone", "availability_zone"]);
+const UNREAD_ZONE = "";
+// One expression that differs for each instance.
+const PER_INSTANCE = /\b(?:each|count)\./;
 
 const AWS_REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 // "us-east-1a", or a local zone such as "us-west-2-lax-1a".
@@ -92,13 +101,11 @@ export function noteRegion(
       return region;
     }
     // A template expression. Other text is a literal that names no one region.
-    if (place.includes("${") || place.startsWith("[")) unresolved.push(place);
+    if (!place.includes("${") && !place.startsWith("[")) continue;
+    if (REFERENCE.test(place)) evidence.referenced.add(provider);
+    else unresolved.push(ZONE_KEYS.has(key) ? UNREAD_ZONE : place);
   }
-  if (unresolved.length > 0)
-    (unresolved.every((place) => REFERENCE.test(place))
-      ? evidence.referenced
-      : evidence.unreadable
-    ).add(provider);
+  for (const place of unresolved) (evidence.unreadable[provider] ??= new Set()).add(place);
   return undefined;
 }
 
@@ -110,9 +117,17 @@ export function noteAlias(
 ): void {
   if (typeof configuration !== "string") return;
   const alias = evidence.aliases.get(configuration.replace(/^\$\{|\}$/g, ""));
-  if (!alias) return;
-  if (alias.declared) (evidence.named[provider] ??= new Set()).add(alias.declared);
-  else if (alias.unreadable) evidence.unreadableAlias.add(provider);
+  if (alias) noteConfiguration(provider, alias, evidence);
+}
+
+/** Records the region of a provider configuration other than the main one. */
+export function noteConfiguration(
+  provider: CloudProvider,
+  configuration: ProviderRegion,
+  evidence: RegionEvidence,
+): void {
+  if (configuration.declared) (evidence.named[provider] ??= new Set()).add(configuration.declared);
+  else if (configuration.unreadable) evidence.unreadableAlias.add(provider);
 }
 
 /**
@@ -128,13 +143,18 @@ export function chooseRegion(
 ): string {
   const named = [...(evidence.named[provider] ?? [])];
   const region = configured.declared ?? (named.length === 1 ? named[0] : REGION_DEFAULTS[provider]);
-  const unread =
-    configured.unreadable ||
+  const unread = configured.declared ? [] : [...(evidence.unreadable[provider] ?? [])];
+  const places = unread.filter((place) => place !== UNREAD_ZONE);
+  const unreadSeveral =
     evidence.unreadableAlias.has(provider) ||
-    (!configured.declared &&
-      (evidence.unreadable.has(provider) ||
-        (named.length === 0 && evidence.referenced.has(provider))));
-  if (unread) warnings.push(UNREAD_REGION);
+    places.some((place) => PER_INSTANCE.test(place)) ||
+    (places.length > 0 && places.length + named.length > 1);
+  const unreadOne =
+    configured.unreadable ||
+    unread.length > 0 ||
+    (!configured.declared && named.length === 0 && evidence.referenced.has(provider));
+  if (unreadSeveral) warnings.push(UNREAD_REGIONS);
+  else if (unreadOne) warnings.push(UNREAD_REGION);
   if (named.some((name) => name !== region)) warnings.push(SEVERAL_REGIONS);
   return region;
 }

@@ -3,8 +3,13 @@ import { join, relative, resolve } from "node:path";
 import type { ParsedResource, CloudProvider } from "../types/index.js";
 import { parseHclToJson } from "./hcl-parser.js";
 import { resolveVariables, substituteVariables } from "./variable-resolver.js";
-import { extractResources, detectRegionFromProviders } from "./resource-extractor.js";
-import { noteAlias, regionEvidence, type RegionEvidence } from "./region.js";
+import {
+  aliasRegions,
+  detectRegionFromProviders,
+  extractResources,
+  providerRegion,
+} from "./resource-extractor.js";
+import { noteAlias, noteConfiguration, regionEvidence, type RegionEvidence } from "./region.js";
 import { logger } from "../logger.js";
 import { resolveWithinBoundary } from "./path-safety.js";
 import { safeJsonParse } from "./safe-json.js";
@@ -276,7 +281,7 @@ async function parseModuleDirectory(
       parsedJsons.push({ path: file.path, json });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const safePath = sanitizeForMessage(file.path);
+      const safePath = shownPath(file.path, rootBoundary);
       const safeMsg = sanitizeForMessage(msg, 512);
       warnings.push(`Parse error in module file ${safePath}: ${safeMsg}`);
       logger.warn("Skipping module file due to parse error", {
@@ -304,14 +309,19 @@ async function parseModuleDirectory(
   }
 
   const allResources: ParsedResource[] = [];
+  // The module's own provider blocks join those handed to it by its caller.
+  const evidence: RegionEvidence = {
+    ...regions,
+    aliases: new Map([...regions.aliases, ...aliasRegions(combined, variables)]),
+  };
 
   for (const { path, json } of parsedJsons) {
     try {
-      const resources = extractResources(json, variables, path, defaultRegions, warnings, regions);
+      const resources = extractResources(json, variables, path, defaultRegions, warnings, evidence);
       allResources.push(...resources);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const safePath = sanitizeForMessage(path);
+      const safePath = shownPath(path, rootBoundary);
       const safeMsg = sanitizeForMessage(msg, 512);
       warnings.push(`Extraction error in module file ${safePath}: ${safeMsg}`);
       logger.warn("Resource extraction failed in module", { path: safePath, error: safeMsg });
@@ -326,9 +336,13 @@ async function parseModuleDirectory(
     warnings,
     depth + 1,
     rootBoundary,
-    regions,
+    evidence,
   );
   allResources.push(...nestedResources);
+
+  for (const p of providers)
+    if (allResources.some((resource) => resource.provider === p))
+      noteConfiguration(p, providerRegion(combined, p, variables), evidence);
 
   return allResources;
 }

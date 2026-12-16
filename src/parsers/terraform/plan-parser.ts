@@ -94,15 +94,19 @@ function planRegions(plan: TerraformPlan, provider: CloudProvider) {
     const entry = object(value);
     if (PROVIDER_MAP[String(entry.name)] !== provider) continue;
     const region = configuredRegion(plan, entry, provider);
-    if (entry.alias === undefined && entry.module_address === undefined) {
+    // Resources have to name google-beta, as they do an alias.
+    const named = entry.alias !== undefined || entry.name === "google-beta";
+    if (!named && entry.module_address === undefined) {
       if (region.declared || region.unreadable) main = region;
     } else others.set(key, region);
   }
 
   const evidence = regionEvidence(others);
   const visit = (module: Json, depth: number): void => {
-    for (const resource of Array.isArray(module.resources) ? module.resources : [])
-      noteAlias(provider, object(resource).provider_config_key, evidence);
+    for (const entry of Array.isArray(module.resources) ? module.resources : []) {
+      const resource = object(entry);
+      if (resource.mode !== "data") noteAlias(provider, resource.provider_config_key, evidence);
+    }
     if (depth < 10)
       for (const call of Object.values(object(module.module_calls)))
         visit(object(object(call).module), depth + 1);
@@ -224,9 +228,19 @@ function classifyAction(actions: string[]): "create" | "update" | "delete" | "re
 // Build inventory helper
 // ---------------------------------------------------------------------------
 
+interface PlanResource {
+  resource: ParsedResource;
+  values: Json;
+}
+
+/**
+ * One side of a plan. Both sides are priced in one region, so the provider and
+ * region come from the whole plan. A plan that only deletes has an empty after.
+ */
 function buildInventory(
   plan: TerraformPlan,
-  built: { resource: ParsedResource; values: Json }[],
+  built: PlanResource[],
+  other: PlanResource[],
 ): ResourceInventory {
   const resources = built.map((entry) => entry.resource);
   const warnings: string[] = [];
@@ -237,8 +251,8 @@ function buildInventory(
 
   // Infer dominant provider
   const providerCounts: Partial<Record<CloudProvider, number>> = {};
-  for (const r of resources) {
-    providerCounts[r.provider] = (providerCounts[r.provider] ?? 0) + 1;
+  for (const { resource } of built.length > 0 ? built : other) {
+    providerCounts[resource.provider] = (providerCounts[resource.provider] ?? 0) + 1;
   }
   let dominant: CloudProvider = "aws";
   let max = 0;
@@ -258,10 +272,10 @@ function buildInventory(
       resource.region =
         noteRegion(resource.provider, values, evidence) ?? REGION_DEFAULTS[resource.provider];
   }
-  const region =
-    resources.length > 0
-      ? chooseRegion(dominant, main, evidence, warnings)
-      : REGION_DEFAULTS[dominant];
+  for (const { resource, values } of other)
+    if (resource.provider === dominant) noteRegion(dominant, values, evidence);
+  // With no resources on this side there is nothing here to warn about.
+  const region = chooseRegion(dominant, main, evidence, resources.length > 0 ? warnings : []);
   settleGkeNodes(resources, true);
 
   return {
@@ -296,8 +310,8 @@ export function parseTerraformPlan(planJson: string): PlanAnalysis {
     throw new Error("Invalid plan JSON: missing or non-array resource_changes field");
   }
 
-  const before: { resource: ParsedResource; values: Json }[] = [];
-  const after: { resource: ParsedResource; values: Json }[] = [];
+  const before: PlanResource[] = [];
+  const after: PlanResource[] = [];
   const changes: PlanResourceChange[] = [];
 
   const summary = {
@@ -357,8 +371,8 @@ export function parseTerraformPlan(planJson: string): PlanAnalysis {
   });
 
   return {
-    before: buildInventory(plan, before),
-    after: buildInventory(plan, after),
+    before: buildInventory(plan, before, after),
+    after: buildInventory(plan, after, before),
     changes,
     summary,
   };

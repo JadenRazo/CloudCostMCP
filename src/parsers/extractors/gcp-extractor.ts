@@ -56,6 +56,8 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     if (str(block["location"])) attrs.zone = str(block["location"]);
     // Kept as written: node counts are per zone, so the calculator needs the zones.
     if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];
+    // The names match node pools to their cluster. They are dropped after that.
+    if (str(block["name"])) attrs.cluster_name = str(block["name"]);
     const inline = poolNames(block["node_pool"]);
     if (inline) attrs.inline_node_pools = inline;
     return attrs;
@@ -66,6 +68,8 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     const autoscaling = firstBlock(block, "autoscaling");
     const attrs: ResourceAttributes = {};
     if (str(nodeConfig["machine_type"])) attrs.machine_type = str(nodeConfig["machine_type"]);
+    if (str(block["cluster"])) attrs.cluster = str(block["cluster"]);
+    if (str(block["name"])) attrs.pool_name = str(block["name"]);
     if (block["node_count"] !== undefined) attrs.node_count = num(block["node_count"]);
     if (str(block["location"])) attrs.zone = str(block["location"]);
     if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];

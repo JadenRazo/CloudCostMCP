@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { resolveModules } from "../../../src/parsers/module-resolver.js";
 import { parseTerraform } from "../../../src/parsers/index.js";
+import { SEVERAL_REGIONS } from "../../../src/parsers/region.js";
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -351,6 +352,25 @@ describe("parseTerraform – module expansion integration", () => {
 
     // Parent: 1 aws_instance. Child: 1 aws_instance + 1 aws_s3_bucket = 3 total.
     expect(inventory.total_count).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("a module with its own provider block", () => {
+  const root = (extra: string) =>
+    parseTerraform(
+      [{ path: "main.tf", content: extra + 'module "app" {\n  source = "../own-provider"\n}\n' }],
+      undefined,
+      PARENT_DIR,
+    );
+
+  it("declares the region of the module's resources", async () => {
+    const alone = await root("");
+    expect(alone.resources).toHaveLength(1);
+    expect(alone.region).toBe("eu-west-1");
+    expect(alone.parse_warnings).toEqual([]);
+    const other = await root('provider "aws" {\n  region = "us-east-1"\n}\n');
+    expect(other.region).toBe("us-east-1");
+    expect(other.parse_warnings).toEqual([SEVERAL_REGIONS]);
   });
 });
 

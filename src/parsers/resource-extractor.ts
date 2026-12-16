@@ -21,10 +21,11 @@ import {
 // Region detection helpers
 // ---------------------------------------------------------------------------
 
-const PROVIDER_BLOCKS: Record<CloudProvider, string> = {
-  aws: "aws",
-  azure: "azurerm",
-  gcp: "google",
+/** The provider a resource uses unless it names another, then any others. */
+const PROVIDER_BLOCKS: Record<CloudProvider, readonly [string, ...string[]]> = {
+  aws: ["aws"],
+  azure: ["azurerm"],
+  gcp: ["google", "google-beta"],
 };
 
 /**
@@ -40,13 +41,10 @@ export function detectRegionFromProviders(
   return providerRegion(hclJson, provider, variables).declared ?? REGION_DEFAULTS[provider];
 }
 
-function providerBlocks(
-  hclJson: Record<string, unknown>,
-  provider: CloudProvider,
-): Record<string, unknown>[] {
+function providerBlocks(hclJson: Record<string, unknown>, name: string): Record<string, unknown>[] {
   const blocks = hclJson["provider"];
   if (!blocks || typeof blocks !== "object") return [];
-  const declarations = (blocks as Record<string, unknown>)[PROVIDER_BLOCKS[provider]];
+  const declarations = (blocks as Record<string, unknown>)[name];
   return Array.isArray(declarations) ? (declarations as Record<string, unknown>[]) : [];
 }
 
@@ -76,23 +74,30 @@ export function providerRegion(
   provider: CloudProvider,
   variables: Record<string, unknown>,
 ): ProviderRegion {
-  const block = providerBlocks(hclJson, provider).find((b) => b["alias"] === undefined);
+  const block = providerBlocks(hclJson, PROVIDER_BLOCKS[provider][0]).find(
+    (b) => b["alias"] === undefined,
+  );
   return blockRegion(block, provider, variables);
 }
 
-/** The regions of aliased provider blocks, keyed as a resource names them. */
+/**
+ * The regions of provider blocks a resource has to name, keyed as it names them:
+ * "aws.west", or "google-beta" for that provider's own block.
+ */
 export function aliasRegions(
   hclJson: Record<string, unknown>,
   variables: Record<string, unknown>,
 ): Map<string, ProviderRegion> {
   const aliases = new Map<string, ProviderRegion>();
   for (const provider of Object.keys(PROVIDER_BLOCKS) as CloudProvider[])
-    for (const block of providerBlocks(hclJson, provider))
-      if (typeof block["alias"] === "string")
-        aliases.set(
-          `${PROVIDER_BLOCKS[provider]}.${block["alias"]}`,
-          blockRegion(block, provider, variables),
-        );
+    for (const name of PROVIDER_BLOCKS[provider])
+      for (const block of providerBlocks(hclJson, name)) {
+        const alias = block["alias"];
+        if (typeof alias === "string")
+          aliases.set(`${name}.${alias}`, blockRegion(block, provider, variables));
+        else if (name !== PROVIDER_BLOCKS[provider][0])
+          aliases.set(name, blockRegion(block, provider, variables));
+      }
   return aliases;
 }
 

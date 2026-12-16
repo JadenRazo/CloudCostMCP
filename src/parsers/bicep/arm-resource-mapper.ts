@@ -99,6 +99,24 @@ function resolveParam(value: unknown, parameters: Record<string, unknown>): unkn
   return value;
 }
 
+/** Cosmos DB capability names. EnableServerless changes how the account is billed. */
+function capabilityNames(
+  value: unknown,
+  parameters: Record<string, unknown>,
+  inputs: Reader,
+): unknown[] | undefined {
+  const resolved = resolveParam(value, parameters);
+  if (resolved === undefined || resolved === null) return undefined;
+  const names = (Array.isArray(resolved) ? resolved : [resolved]).map((entry: unknown) =>
+    entry && typeof entry === "object"
+      ? resolveParam((entry as Record<string, unknown>).name, parameters)
+      : undefined,
+  );
+  if (names.some((name) => typeof name !== "string" || name.startsWith("[")))
+    inputs.unreadable.push("capabilities");
+  return names;
+}
+
 function extractAttributes(
   armTypeLower: string,
   props: Record<string, unknown>,
@@ -206,6 +224,7 @@ function extractAttributes(
         geo_location_count: Array.isArray(dbProps.locations)
           ? dbProps.locations.length
           : dbProps.locations,
+        capabilities: capabilityNames(dbProps.capabilities, parameters, inputs),
         database_account_offer_type:
           typeof dbProps.databaseAccountOfferType === "string"
             ? dbProps.databaseAccountOfferType
