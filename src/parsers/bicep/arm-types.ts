@@ -24,4 +24,7 @@ export interface ArmResource {
   kind?: string;
   dependsOn?: string[];
   tags?: Record<string, string>;
+  copy?: unknown;
+  condition?: unknown;
+  resources?: unknown;
 }

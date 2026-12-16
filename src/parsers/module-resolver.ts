@@ -3,7 +3,11 @@ import { join, resolve } from "node:path";
 import type { ParsedResource, CloudProvider } from "../types/index.js";
 import { parseHclToJson } from "./hcl-parser.js";
 import { resolveVariables, substituteVariables } from "./variable-resolver.js";
-import { extractResources, detectRegionFromProviders } from "./resource-extractor.js";
+import {
+  extractResources,
+  detectRegionFromProviders,
+  type DeclaredRegions,
+} from "./resource-extractor.js";
 import { logger } from "../logger.js";
 import { resolveWithinBoundary } from "./path-safety.js";
 import { safeJsonParse } from "./safe-json.js";
@@ -27,7 +31,10 @@ const FORBIDDEN_MERGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
  * Collect all .tf files from a directory (non-recursive — Terraform module
  * directories are flat by convention; submodules have their own source paths).
  */
-function readTfFiles(dirPath: string): Array<{ path: string; content: string }> {
+function readTfFiles(
+  dirPath: string,
+  warnings: string[],
+): Array<{ path: string; content: string }> {
   if (!existsSync(dirPath)) return [];
 
   let entries: string[];
@@ -51,6 +58,9 @@ function readTfFiles(dirPath: string): Array<{ path: string; content: string }> 
     } catch (err) {
       // Skipping an unreadable .tf file changes the cost estimate — log it
       // rather than silently under-counting the module's resources.
+      warnings.push(
+        `Cannot read module file "${sanitizeForMessage(fullPath)}". Its resources are not in the estimate.`,
+      );
       logger.warn("Cannot read module file; skipping", {
         path: sanitizeForMessage(fullPath),
         error: sanitizeForMessage(err instanceof Error ? err.message : String(err), 512),
@@ -181,6 +191,14 @@ function extractModuleInputs(moduleDeclaration: unknown): Record<string, unknown
   return inputs;
 }
 
+/** True when a module block carries a count or for_each meta-argument. */
+function isRepeated(moduleDeclaration: unknown): boolean {
+  if (!Array.isArray(moduleDeclaration) || moduleDeclaration.length === 0) return false;
+  const block: unknown = moduleDeclaration[0];
+  if (!block || typeof block !== "object") return false;
+  return "count" in block || "for_each" in block;
+}
+
 /**
  * Prefix every resource id in the list with `module.<moduleName>.` so that
  * module resources are distinguishable from root resources in the inventory.
@@ -215,6 +233,7 @@ async function parseModuleDirectory(
   warnings: string[],
   depth: number,
   rootBoundary: string,
+  declaredRegions: DeclaredRegions = {},
 ): Promise<ParsedResource[]> {
   if (depth >= MAX_MODULE_DEPTH) {
     warnings.push(
@@ -223,8 +242,12 @@ async function parseModuleDirectory(
     return [];
   }
 
-  const tfFiles = readTfFiles(dirPath);
+  const tfFiles = readTfFiles(dirPath, warnings);
   if (tfFiles.length === 0) {
+    // An empty result would read as a module that costs nothing.
+    warnings.push(
+      `No readable .tf files in module directory "${sanitizeForMessage(dirPath)}". Its resources are not in the estimate.`,
+    );
     return [];
   }
 
@@ -267,7 +290,14 @@ async function parseModuleDirectory(
 
   for (const { path, json } of parsedJsons) {
     try {
-      const resources = extractResources(json, variables, path, defaultRegions, warnings);
+      const resources = extractResources(
+        json,
+        variables,
+        path,
+        defaultRegions,
+        warnings,
+        declaredRegions,
+      );
       allResources.push(...resources);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -286,6 +316,7 @@ async function parseModuleDirectory(
     warnings,
     depth + 1,
     rootBoundary,
+    declaredRegions,
   );
   allResources.push(...nestedResources);
 
@@ -325,6 +356,7 @@ export async function resolveModules(
   warnings: string[],
   depth = 0,
   rootBoundary?: string,
+  declaredRegions: DeclaredRegions = {},
 ): Promise<ParsedResource[]> {
   const moduleBlock = hclJson["module"];
   if (!moduleBlock || typeof moduleBlock !== "object" || Array.isArray(moduleBlock)) {
@@ -375,6 +407,11 @@ export async function resolveModules(
     // Extract module inputs and substitute parent-scope variables so that
     // expressions like `instance_type = var.child_instance_type` are resolved
     // before being passed as overrides into the child module.
+    if (isRepeated(moduleDeclaration))
+      warnings.push(
+        `Module "${safeModuleName}" uses count or for_each, which is not applied. Its resources are counted once.`,
+      );
+
     const rawInputs = extractModuleInputs(moduleDeclaration);
     const moduleInputs = substituteVariables(rawInputs, variables) as Record<string, unknown>;
 
@@ -460,6 +497,7 @@ export async function resolveModules(
       warnings,
       depth,
       boundary,
+      declaredRegions,
     );
 
     allResources.push(...prefixResources(childResources, moduleName));

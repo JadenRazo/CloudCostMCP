@@ -11,6 +11,10 @@ export function firstBlock(block: Record<string, unknown>, key: string): Record<
   if (Array.isArray(nested) && nested.length > 0) {
     return nested[0] as Record<string, unknown>;
   }
+  // A map argument, such as Cloud Run's limits, arrives as a plain object.
+  if (nested !== null && typeof nested === "object" && !Array.isArray(nested)) {
+    return nested as Record<string, unknown>;
+  }
   return {};
 }
 
@@ -68,6 +72,7 @@ const COST_INPUTS = new Set([
   "read_capacity",
   "write_capacity",
   "fifo_queue",
+  "fifo_topic",
   "instance_count",
   "volume_size",
   "capacity",

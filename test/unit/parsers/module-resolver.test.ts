@@ -353,3 +353,36 @@ describe("parseTerraform – module expansion integration", () => {
     expect(inventory.total_count).toBeGreaterThanOrEqual(3);
   });
 });
+
+describe("modules that cannot be fully read", () => {
+  it("warns that a module's count or for_each is not applied", async () => {
+    for (const repeat of [{ count: 3 }, { for_each: ["a", "b"] }]) {
+      const warnings: string[] = [];
+      const resources = await resolveModules(
+        { module: { app: [{ source: "../child", ...repeat }] } },
+        PARENT_DIR,
+        {},
+        warnings,
+      );
+      expect(resources.length).toBeGreaterThan(0);
+      expect(warnings).toEqual([
+        'Module "app" uses count or for_each, which is not applied. Its resources are counted once.',
+      ]);
+    }
+  });
+
+  it("warns when a local module directory holds no readable configuration", async () => {
+    const warnings: string[] = [];
+    const resources = await resolveModules(
+      { module: { gone: [{ source: "./no-such-module" }] } },
+      PARENT_DIR,
+      {},
+      warnings,
+    );
+    expect(resources).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(
+      /^No readable \.tf files in module directory ".*no-such-module"\. Its resources are not in the estimate\.$/,
+    );
+  });
+});

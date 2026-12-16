@@ -297,3 +297,50 @@ describe("parseTerraformPlan", () => {
     expect(result.changes[0].action).toBe("no-op");
   });
 });
+
+describe("plan attributes read by the resource type's extractor", () => {
+  const after = (type: string, values: Record<string, unknown>) =>
+    parseTerraformPlan(
+      makePlan({
+        resource_changes: [
+          makeResourceChange({
+            address: type + ".x",
+            type,
+            name: "x",
+            change: { actions: ["create"], before: null, after: values },
+          }),
+        ],
+      }),
+    ).after.resources[0].attributes;
+
+  it("reads what the configuration parser would read", () => {
+    expect(
+      after("aws_db_instance", {
+        instance_class: "db.t3.medium",
+        engine: "postgres",
+        allocated_storage: 100,
+        multi_az: true,
+        storage_type: null,
+      }),
+    ).toEqual({
+      instance_type: "db.t3.medium",
+      engine: "postgres",
+      storage_size_gb: 100,
+      multi_az: true,
+    });
+    expect(after("aws_lambda_function", { memory_size: 3008, timeout: 30 })).toMatchObject({
+      memory_size: 3008,
+      timeout: 30,
+    });
+    expect(
+      after("aws_dynamodb_table", { billing_mode: "PAY_PER_REQUEST", replica: [{}, {}] }),
+    ).toMatchObject({ billing_mode: "PAY_PER_REQUEST", replica_count: 2 });
+  });
+
+  it("keeps the generic keys for a type with no extractor", () => {
+    expect(after("aws_unmodeled_thing", { instance_type: "t3.large", size: 20 })).toEqual({
+      instance_type: "t3.large",
+      storage_size_gb: 20,
+    });
+  });
+});

@@ -1,6 +1,7 @@
 import type { ParsedResource } from "../../types/resources.js";
 import { reader, noteUnreadable, type Reader } from "../extractors/helpers.js";
 import type { ArmResource } from "./arm-types.js";
+import { sanitizeForMessage } from "../../util/sanitize.js";
 
 /** Map from ARM resource type (case-insensitive key) to internal Terraform-style type. */
 const ARM_TYPE_MAP: Record<string, string> = {
@@ -37,6 +38,22 @@ export function mapArmResource(
     warnings.push(`Unsupported ARM resource type: ${resource.type} (${resource.name})`);
     return null;
   }
+
+  // None of these is evaluated, and each changes how many resources exist.
+  const name = sanitizeForMessage(String(resource.name), 128);
+  if (resource.copy !== undefined)
+    warnings.push(
+      `ARM resource "${name}" uses a copy loop, which is not applied. It is counted once.`,
+    );
+  if (resource.condition !== undefined && resource.condition !== true)
+    warnings.push(`ARM resource "${name}" has a condition, which is not evaluated. It is counted.`);
+  if (Array.isArray(resource.resources) && resource.resources.length > 0)
+    warnings.push(`ARM resource "${name}" has nested resources, which are not read.`);
+  const pools = (resource.properties ?? {}).agentPoolProfiles;
+  if (Array.isArray(pools) && pools.length > 1)
+    warnings.push(
+      `ARM resource "${name}" declares ${pools.length} agent pools. Only the first is priced.`,
+    );
 
   const props = resource.properties ?? {};
   const resolvedLocation = resolveParam(resource.location, parameters);

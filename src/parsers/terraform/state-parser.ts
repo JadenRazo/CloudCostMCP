@@ -9,6 +9,7 @@ import { str, num, bool, coerceToString } from "../extractors/helpers.js";
 import { logger } from "../../logger.js";
 import { safeJsonParse } from "../safe-json.js";
 import { sanitizeForMessage } from "../../util/sanitize.js";
+import { typedAttributes } from "../resource-extractor.js";
 
 // ---------------------------------------------------------------------------
 // Provider detection from the Terraform provider string
@@ -223,7 +224,11 @@ export function parseTerraformState(stateJson: string): ResourceInventory {
       const attrs = instance.attributes ?? {};
       const region = detectRegion(attrs, provider);
       const tags = extractTags(attrs);
-      const attributes = extractAttributes(attrs, block.type);
+      // The resource type's own extractor reads what a configuration would give.
+      const attributes = {
+        ...extractAttributes(attrs, block.type),
+        ...typedAttributes(block.type, attrs),
+      };
 
       // Build resource ID: include index_key for count/for_each expansions
       let id = `${block.type}.${block.name}`;

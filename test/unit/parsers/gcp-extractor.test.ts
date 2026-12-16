@@ -592,6 +592,32 @@ describe("gcpExtractors", () => {
     });
   });
 
+  describe("google_storage_bucket", () => {
+    it("keeps the declared storage class", () => {
+      const attrs = gcpExtractors["google_storage_bucket"]({
+        name: "logs",
+        location: "US",
+        storage_class: "COLDLINE",
+      });
+      expect(attrs.storage_class).toBe("COLDLINE");
+      expect(attrs.location).toBe("US");
+      expect(gcpExtractors["google_storage_bucket"]({})).toEqual({});
+    });
+  });
+
+  describe("google_cloud_run_service limits", () => {
+    const service = (limits: unknown) => ({
+      template: [{ spec: [{ containers: [{ resources: [{ limits }] }] }] }],
+    });
+
+    it("reads limits written as a map argument or as a block", () => {
+      const extract = gcpExtractors["google_cloud_run_service"];
+      const written = { cpu: "2", memory: "1Gi" };
+      expect(extract(service(written))).toEqual(written);
+      expect(extract(service([written]))).toEqual(written);
+    });
+  });
+
   // -----------------------------------------------------------------------
   // google_pubsub_subscription
   // -----------------------------------------------------------------------

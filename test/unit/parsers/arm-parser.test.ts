@@ -493,3 +493,68 @@ describe("ARM properties that cannot be read", () => {
     expect(absent.resources[0].attributes.unreadable).toBeUndefined();
   });
 });
+
+describe("ARM constructs that are not evaluated", () => {
+  const parser = new ArmParser();
+  const template = (resource: object) => [
+    {
+      path: "azuredeploy.json",
+      content: JSON.stringify({
+        $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        contentVersion: "1.0.0.0",
+        resources: [
+          {
+            type: "Microsoft.Compute/disks",
+            apiVersion: "2023-04-02",
+            name: "dataDisk",
+            location: "eastus",
+            sku: { name: "Premium_LRS" },
+            properties: { diskSizeGB: 64 },
+            ...resource,
+          },
+        ],
+      }),
+    },
+  ];
+
+  it("warns about a copy loop, a condition and nested resources", async () => {
+    const cases: [object, string][] = [
+      [
+        { copy: { name: "disks", count: 4 } },
+        'ARM resource "dataDisk" uses a copy loop, which is not applied. It is counted once.',
+      ],
+      [
+        { condition: "[parameters('deploy')]" },
+        'ARM resource "dataDisk" has a condition, which is not evaluated. It is counted.',
+      ],
+      [
+        { resources: [{ type: "extensions", name: "x" }] },
+        'ARM resource "dataDisk" has nested resources, which are not read.',
+      ],
+    ];
+    for (const [extra, warning] of cases) {
+      const result = await parser.parse(template(extra));
+      expect(result.resources).toHaveLength(1);
+      expect(result.parse_warnings).toEqual([warning]);
+    }
+    const plain = await parser.parse(template({ condition: true, resources: [] }));
+    expect(plain.parse_warnings).toEqual([]);
+  });
+
+  it("warns when a cluster declares more agent pools than are priced", async () => {
+    const pool = { name: "p", count: 2, vmSize: "Standard_D2s_v3" };
+    const cluster = (pools: object[]) =>
+      template({
+        type: "Microsoft.ContainerService/managedClusters",
+        name: "aks",
+        sku: undefined,
+        properties: { agentPoolProfiles: pools },
+      });
+    const two = await parser.parse(cluster([pool, pool]));
+    expect(two.parse_warnings).toEqual([
+      'ARM resource "aks" declares 2 agent pools. Only the first is priced.',
+    ]);
+    const one = await parser.parse(cluster([pool]));
+    expect(one.parse_warnings).toEqual([]);
+  });
+});

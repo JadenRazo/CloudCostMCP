@@ -22,6 +22,13 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     return attrs;
   },
 
+  google_storage_bucket(block) {
+    const attrs: ResourceAttributes = {};
+    if (str(block["storage_class"])) attrs.storage_class = str(block["storage_class"]);
+    if (str(block["location"])) attrs.location = str(block["location"]);
+    return attrs;
+  },
+
   google_sql_database_instance(block) {
     const settings = firstBlock(block, "settings");
     const attrs: ResourceAttributes = {};

@@ -8,6 +8,7 @@ import type { TerraformPlan, ResourceChange } from "./plan-types.js";
 import { logger } from "../../logger.js";
 import { safeJsonParse } from "../safe-json.js";
 import { sanitizeForMessage } from "../../util/sanitize.js";
+import { typedAttributes } from "../resource-extractor.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -174,7 +175,8 @@ function buildResource(
     name: rc.name,
     provider,
     region,
-    attributes: extractAttributes(attrs),
+    // The resource type's own extractor reads what a configuration would give.
+    attributes: { ...extractAttributes(attrs), ...typedAttributes(rc.type, attrs) },
     tags: extractTags(attrs),
     source_file: "plan.json",
   };

@@ -398,3 +398,42 @@ describe("parseTerraformState", () => {
     expect(vol.region).toBe("us-west-2");
   });
 });
+
+describe("state attributes read by the resource type's extractor", () => {
+  it("reads what the configuration parser would read", () => {
+    const result = parseTerraformState(
+      makeState({
+        resources: [
+          makeResource({
+            type: "aws_lambda_function",
+            name: "fn",
+            instances: [
+              { attributes: { memory_size: 3008, timeout: 30, architectures: ["arm64"] } },
+            ],
+          }),
+          makeResource({
+            type: "aws_mq_broker",
+            name: "mq",
+            instances: [
+              {
+                attributes: {
+                  host_instance_type: "mq.m5.large",
+                  deployment_mode: "ACTIVE_STANDBY_MULTI_AZ",
+                },
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(result.resources[0].attributes).toMatchObject({
+      memory_size: 3008,
+      timeout: 30,
+      architecture: "arm64",
+    });
+    expect(result.resources[1].attributes).toMatchObject({
+      instance_type: "mq.m5.large",
+      deployment_mode: "ACTIVE_STANDBY_MULTI_AZ",
+    });
+  });
+});

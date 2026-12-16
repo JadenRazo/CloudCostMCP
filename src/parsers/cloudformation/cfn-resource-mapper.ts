@@ -77,6 +77,7 @@ function extractAttributes(
       return {
         instance_type: inputs.text("instance_type", props.DBInstanceClass),
         engine: inputs.text("engine", props.Engine),
+        storage_type: inputs.text("storage_type", props.StorageType),
         storage_size_gb: inputs.number("storage_size_gb", props.AllocatedStorage),
         multi_az: inputs.flag("multi_az", props.MultiAZ),
       };

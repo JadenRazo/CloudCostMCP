@@ -2,7 +2,12 @@ import { dirname, isAbsolute, normalize, sep } from "node:path";
 import type { CloudProvider, ResourceInventory, ParsedResource } from "../types/index.js";
 import { parseHclToJson } from "./hcl-parser.js";
 import { resolveVariables } from "./variable-resolver.js";
-import { extractResources, detectRegionFromProviders } from "./resource-extractor.js";
+import {
+  extractResources,
+  detectRegionFromProviders,
+  providerRegion,
+  type DeclaredRegions,
+} from "./resource-extractor.js";
 import { resolveModules, mergeHclJsons } from "./module-resolver.js";
 import { logger } from "../logger.js";
 
@@ -144,9 +149,17 @@ export async function parseTerraform(
 
   // Step 5: Extract resources from each file
   const allResources: ParsedResource[] = [];
+  const declaredRegions: DeclaredRegions = {};
   for (const { path, json } of parsedJsons) {
     try {
-      const resources = extractResources(json, variables, path, defaultRegions, warnings);
+      const resources = extractResources(
+        json,
+        variables,
+        path,
+        defaultRegions,
+        warnings,
+        declaredRegions,
+      );
       allResources.push(...resources);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -170,7 +183,15 @@ export async function parseTerraform(
       (parsedJsons.length > 0 ? deriveModuleBasePath(parsedJsons[0].path) : process.cwd());
 
     try {
-      const moduleResources = await resolveModules(combined, moduleBasePath, variables, warnings);
+      const moduleResources = await resolveModules(
+        combined,
+        moduleBasePath,
+        variables,
+        warnings,
+        0,
+        undefined,
+        declaredRegions,
+      );
       allResources.push(...moduleResources);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -181,7 +202,21 @@ export async function parseTerraform(
 
   // Step 7: Build inventory
   const dominantProvider = inferDominantProvider(allResources);
-  const dominantRegion = defaultRegions[dominantProvider] ?? PROVIDER_DEFAULTS[dominantProvider];
+  // One region prices the whole estimate. When every resource of the dominant
+  // provider names the same region, that is the one: the azurerm provider
+  // block, for instance, has no location of its own.
+  const fromProvider = providerRegion(combined, dominantProvider, variables);
+  const named = [...(declaredRegions[dominantProvider] ?? [])];
+  const dominantRegion =
+    fromProvider.declared ?? (named.length === 1 ? named[0] : PROVIDER_DEFAULTS[dominantProvider]);
+  if (fromProvider.unreadable)
+    warnings.push(
+      "The provider region could not be read, so the estimate is incomplete. Supply its variable.",
+    );
+  if (named.some((region) => region !== dominantRegion))
+    warnings.push(
+      "Resources declare more than one region. Every resource is priced in one region, so estimate each region on its own.",
+    );
 
   const byType: Record<string, number> = {};
   for (const r of allResources) {

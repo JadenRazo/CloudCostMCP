@@ -23,15 +23,29 @@ export function detectRegionFromProviders(
   provider: CloudProvider,
   variables: Record<string, unknown>,
 ): string {
-  const defaults: Record<CloudProvider, string> = {
-    aws: "us-east-1",
-    azure: "eastus",
-    gcp: "us-central1",
-  };
+  return providerRegion(hclJson, provider, variables).declared ?? REGION_DEFAULTS[provider];
+}
+
+const REGION_DEFAULTS: Record<CloudProvider, string> = {
+  aws: "us-east-1",
+  azure: "eastus",
+  gcp: "us-central1",
+};
+
+/**
+ * The region a provider block declares. `unreadable` is true when one is
+ * written but does not resolve to a literal, such as an unset variable.
+ */
+export function providerRegion(
+  hclJson: Record<string, unknown>,
+  provider: CloudProvider,
+  variables: Record<string, unknown>,
+): { declared?: string; unreadable: boolean } {
+  const none = { unreadable: false };
 
   const providerBlock = hclJson["provider"];
   if (!providerBlock || typeof providerBlock !== "object") {
-    return defaults[provider];
+    return none;
   }
 
   const providerKeyMap: Record<CloudProvider, string> = {
@@ -43,7 +57,7 @@ export function detectRegionFromProviders(
   const key = providerKeyMap[provider];
   const declarations = (providerBlock as Record<string, unknown>)[key];
   if (!Array.isArray(declarations) || declarations.length === 0) {
-    return defaults[provider];
+    return none;
   }
 
   const declaration = declarations[0] as Record<string, unknown>;
@@ -51,19 +65,36 @@ export function detectRegionFromProviders(
   // Region attribute name varies per provider
   const regionAttr = provider === "azure" ? "location" : "region";
   const rawRegion = declaration[regionAttr];
-  if (!rawRegion) return defaults[provider];
+  if (!rawRegion) return none;
 
   const resolved = substituteVariables(rawRegion, variables);
-  if (typeof resolved === "string" && resolved && !resolved.startsWith("${")) {
-    return resolved;
+  if (typeof resolved === "string" && resolved && !resolved.includes("${")) {
+    return { declared: resolved, unreadable: false };
   }
 
-  return defaults[provider];
+  return { unreadable: true };
 }
 
 // ---------------------------------------------------------------------------
 // Per-resource-type attribute extraction
 // ---------------------------------------------------------------------------
+
+/**
+ * What a resource type's own extractor reads from resolved values, as a plan
+ * or state file holds them. Empty when the type has no extractor.
+ */
+export function typedAttributes(
+  resourceType: string,
+  values: Record<string, unknown>,
+): ResourceAttributes {
+  const extractor = extractors[resourceType];
+  if (!extractor) return {};
+  const read = extractor(withoutNulls(values) as Record<string, unknown>);
+  return Object.fromEntries(Object.entries(read).filter(([, value]) => value !== undefined));
+}
+
+/** The regions that resources themselves declare, by provider. */
+export type DeclaredRegions = Partial<Record<CloudProvider, Set<string>>>;
 
 const extractors: Record<string, AttributeExtractor> = {
   ...awsExtractors,
@@ -86,8 +117,9 @@ function regionFromResourceBlock(
 ): string | undefined {
   switch (provider) {
     case "azure": {
+      // "West Europe" and "westeurope" name the same location.
       const loc = str(block["location"]);
-      return loc && !loc.startsWith("${") ? loc : undefined;
+      return loc && /^[a-z0-9 ]+$/i.test(loc) ? loc.toLowerCase().replace(/ /g, "") : undefined;
     }
     case "gcp": {
       // zone like "us-central1-a" -> strip suffix
@@ -96,14 +128,13 @@ function regionFromResourceBlock(
         const parts = zone.split("-");
         return parts.length > 2 ? parts.slice(0, -1).join("-") : zone;
       }
-      return str(block["region"]);
+      const region = str(block["region"]);
+      return region && !region.startsWith("${") ? region : undefined;
     }
     case "aws": {
       const az = str(block["availability_zone"]);
-      if (az && !az.startsWith("${")) {
-        const parts = az.split("-");
-        return parts.length > 2 ? parts.slice(0, -1).join("-") : az;
-      }
+      // "us-east-1a" is in "us-east-1": drop the zone letter, not the number.
+      if (az && /^[a-z]+(-[a-z]+)+-\d+[a-z]$/.test(az)) return az.slice(0, -1);
       return undefined;
     }
   }
@@ -190,6 +221,7 @@ export function extractResources(
   sourceFile: string,
   defaultRegions: Partial<Record<CloudProvider, string>> = {},
   warnings: string[] = [],
+  declaredRegions: DeclaredRegions = {},
 ): ParsedResource[] {
   const resources: ParsedResource[] = [];
 
@@ -230,6 +262,7 @@ export function extractResources(
 
       // Determine region: resource-level > provider default > hard default
       const resourceRegion = regionFromResourceBlock(resourceType, block, provider);
+      if (resourceRegion) (declaredRegions[provider] ??= new Set()).add(resourceRegion);
       const region =
         resourceRegion ??
         defaultRegions[provider] ??

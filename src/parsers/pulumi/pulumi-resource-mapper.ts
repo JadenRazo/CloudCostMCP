@@ -148,6 +148,7 @@ function extractAttributes(
       return {
         instance_type: asString(props.instanceClass),
         engine: asString(props.engine),
+        storage_type: asString(props.storageType),
         storage_size_gb: inputs.number("storage_size_gb", props.allocatedStorage),
         multi_az: inputs.flag("multi_az", props.multiAz),
       };

@@ -425,3 +425,18 @@ describe("Pulumi load balancer type", () => {
     expect(result?.attributes.load_balancer_type).toBe("network");
   });
 });
+
+describe("Pulumi database storage type", () => {
+  it("keeps the declared storage type", () => {
+    const result = mapPulumiResource(
+      {
+        urn: "urn:pulumi:prod::myproject::aws:rds/instance:Instance::db",
+        type: "aws:rds/instance:Instance",
+        id: "db",
+        inputs: { instanceClass: "db.t3.medium", engine: "mysql", storageType: "io1" },
+      },
+      [],
+    );
+    expect(result?.attributes.storage_type).toBe("io1");
+  });
+});

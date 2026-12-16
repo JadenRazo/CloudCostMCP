@@ -341,6 +341,31 @@ describe("CloudFormationParser", () => {
     });
   });
 
+  describe("database storage type", () => {
+    it("keeps the declared storage type", async () => {
+      const result = await parser.parse([
+        {
+          path: "stack.json",
+          content: JSON.stringify({
+            AWSTemplateFormatVersion: "2010-09-09",
+            Resources: {
+              Db: {
+                Type: "AWS::RDS::DBInstance",
+                Properties: {
+                  DBInstanceClass: "db.t3.medium",
+                  Engine: "mysql",
+                  AllocatedStorage: 100,
+                  StorageType: "io1",
+                },
+              },
+            },
+          }),
+        },
+      ]);
+      expect(result.resources[0].attributes.storage_type).toBe("io1");
+    });
+  });
+
   describe("format detector integration", () => {
     it("auto-detects CloudFormation via detectFormat", () => {
       const files = [{ path: "stack.yaml", content: YAML_TEMPLATE }];
