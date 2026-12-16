@@ -33,7 +33,7 @@ Results label rates fresh for 13 days after as_of, aging from day 14 and stale f
 | Service | SKU | Unit and variant |
 | --- | --- | --- |
 | compute | Mapped VM size | Hrs. Omit variant for Linux on-demand. Use windows for Windows, or linux:spot, linux:reserved-1yr and similar for explicitly configured models. |
-| database | Mapped database class | Hrs, engine as variant, default mysql |
+| database | Mapped database class | Hrs, with the engine as variant. An estimate uses the declared engine. The get_pricing tool reads the mysql row. |
 | storage | Storage type or class | GB-Mo |
 | nat-gateway | nat | Hrs plus the NAT_DATA_GB component (USD per GB processed). Without declared data the estimate assumes 100 GB and says so. |
 | load-balancer | application or declared type | Hrs, fixed portion only |
@@ -72,8 +72,11 @@ Assumptions a live rate carries, each stated in the resource's notes where it ap
 - Tiered rates are applied to the declared quantity. The effective per-unit rate is the tiered cost divided by the quantity.
 - Azure managed disks are billed at the provisioned tier size, not the declared size.
 - A Multi-AZ database instance is charged at twice the Single-AZ instance rate. Its storage on AWS is read from the Multi-AZ storage row. With a rates file, storage is charged once at the supplied rate, because a row carries no Multi-AZ rate.
-- A database with no declared engine is left unpriced, unless its resource type names the engine. A replica or a restored database takes its engine from its source, so declare it. A database with no declared storage type is priced as gp3 or its mapped equivalent, with a note.
+- A database with no declared engine is left unpriced, unless its resource type names the engine. A replica or a restored database takes its engine from its source, so declare it. A database with no declared storage type is priced as gp3 or its mapped equivalent, with a note. That is this tool's assumption and may differ from the provider's default, so declare the type.
 - multi_az is read as written: true, false, 1 or 0. Any other value leaves the database unpriced.
+- A size, count or flag that is written but cannot be read is never replaced by a default. This covers a Terraform variable with no value, a local, an expression, a CloudFormation reference or function, an ARM expression and a Pulumi secret. The parser warns, the resource is left unpriced and the estimate is incomplete. Terraform variables are resolved from their defaults and the supplied tfvars, and whole-value ARM parameter references from their defaults and overrides. Locals, expressions and CloudFormation references are not resolved, so write those values as literals. In CloudFormation the same holds for the instance type, engine, storage type, load balancer type and billing mode. Values in a Terraform state or plan file are taken as Terraform resolved them. Inputs that no calculator reads, such as provisioned IOPS, do not hold a resource back.
+- A Cloud SQL instance is priced only when its availability type is ZONAL or not declared. Regional availability bills a standby that is not modeled, so the instance is left unpriced.
+- An ElastiCache node with no declared node type is left unpriced. A node that joins a replication group takes its type from the group, which this tool cannot see.
 - In a rates file, a database's storage uses the plain storage row for its type, such as azure/<region>/storage/Premium_LRS/. That row also prices every disk of that type in the region, at a flat rate per GB.
 - Only rows that match exactly and unambiguously are used. Ambiguous, duplicated, paginated, malformed or not-yet-effective answers leave the resource unpriced.
 

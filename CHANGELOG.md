@@ -13,6 +13,9 @@ Not released. 2.0.0 is on main and is not published; the rights questions in doc
 - A live estimate prices RDS storage from the engine's own storage rate, and a Multi-AZ instance's storage from the Multi-AZ rate. Azure database storage needs a row in the rates file. With a rates file, Multi-AZ storage is charged once at the supplied rate and the result says so.
 - A database with no declared engine is left unpriced with a message to declare it, where it was priced as MySQL. Azure database resource types that name their engine use it. A database with no declared storage type is priced as gp3 and the result now says so.
 - `multi_az` is read as written. The text false, as a what-if change sends it, was read as true; a value that is neither true nor false now leaves the database unpriced.
+- A size, count or flag that is written but cannot be read, such as a Terraform variable with no value, a local, an expression or a CloudFormation reference, leaves its resource unpriced with a parser warning. It was dropped, and the default that took its place was reported as a complete price: a database with `multi_az = var.ha` was priced Single-AZ.
+- A Cloud SQL instance with regional availability is left unpriced, where it was priced as a zonal one. An ElastiCache node with no declared node type is left unpriced, where it was priced as cache.t3.micro.
+- A whole-value ARM parameter reference is resolved for a disk size, a server storage size and a node count.
 - A live lookup that finds or covers nothing names the rates-file row that would replace it.
 - An Azure egress answer with a duplicated tier, or with only the free allowance, leaves egress unpriced.
 - `CLOUDCOST_OFFLINE` also accepts on and off, and a value it does not understand, blank space included, keeps the process offline with a warning.
