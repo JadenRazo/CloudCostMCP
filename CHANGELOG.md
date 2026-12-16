@@ -11,7 +11,7 @@ Not released. 2.0.0 is on main and is not published; the rights questions in doc
 - A VM root disk with a size and no declared type is priced as general purpose storage with a note, where it previously left the VM unpriced. A Kubernetes node count without a node type leaves the cluster unpriced with a message that says so. Node pool totals no longer round each node before multiplying.
 - An HTTP 429 from a provider is reported as a rate limit and is not retried. The unused retry helper is removed.
 - A live estimate prices RDS storage from the engine's own storage rate, and a Multi-AZ instance's storage from the Multi-AZ rate. Azure database storage needs a row in the rates file. With a rates file, Multi-AZ storage is charged once at the supplied rate and the result says so.
-- A database with no declared engine is priced as MySQL and one with no declared storage type as gp3, and the result now says so.
+- A database with no declared engine is left unpriced with a message to declare it, where it was priced as MySQL. Azure database resource types that name their engine use it. A database with no declared storage type is priced as gp3 and the result now says so.
 - `multi_az` is read as written. The text false, as a what-if change sends it, was read as true; a value that is neither true nor false now leaves the database unpriced.
 - A live lookup that finds or covers nothing names the rates-file row that would replace it.
 - An Azure egress answer with a duplicated tier, or with only the free allowance, leaves egress unpriced.

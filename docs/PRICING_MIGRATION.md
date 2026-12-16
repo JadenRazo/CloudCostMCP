@@ -72,7 +72,7 @@ Assumptions a live rate carries, each stated in the resource's notes where it ap
 - Tiered rates are applied to the declared quantity. The effective per-unit rate is the tiered cost divided by the quantity.
 - Azure managed disks are billed at the provisioned tier size, not the declared size.
 - A Multi-AZ database instance is charged at twice the Single-AZ instance rate. Its storage on AWS is read from the Multi-AZ storage row. With a rates file, storage is charged once at the supplied rate, because a row carries no Multi-AZ rate.
-- A database with no declared engine is priced as MySQL, and one with no declared storage type as gp3 or its mapped equivalent.
+- A database with no declared engine is left unpriced, unless its resource type names the engine. A replica or a restored database takes its engine from its source, so declare it. A database with no declared storage type is priced as gp3 or its mapped equivalent, with a note.
 - multi_az is read as written: true, false, 1 or 0. Any other value leaves the database unpriced.
 - In a rates file, a database's storage uses the plain storage row for its type, such as azure/<region>/storage/Premium_LRS/. That row also prices every disk of that type in the region, at a flat rate per GB.
 - Only rows that match exactly and unambiguously are used. Ambiguous, duplicated, paginated, malformed or not-yet-effective answers leave the resource unpriced.
