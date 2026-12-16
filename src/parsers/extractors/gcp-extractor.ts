@@ -1,6 +1,6 @@
 import type { ResourceAttributes } from "../../types/index.js";
 import type { AttributeExtractor } from "./helpers.js";
-import { firstBlock, str, num, bool } from "./helpers.js";
+import { firstBlock, str, num, bool, poolNames } from "./helpers.js";
 
 export const gcpExtractors: Record<string, AttributeExtractor> = {
   google_compute_instance(block) {
@@ -56,6 +56,8 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     if (str(block["location"])) attrs.zone = str(block["location"]);
     // Kept as written: node counts are per zone, so the calculator needs the zones.
     if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];
+    const inline = poolNames(block["node_pool"]);
+    if (inline) attrs.inline_node_pools = inline;
     return attrs;
   },
 

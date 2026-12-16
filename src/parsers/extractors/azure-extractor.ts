@@ -49,6 +49,16 @@ export const azureExtractors: Record<string, AttributeExtractor> = {
     return attrs;
   },
 
+  azurerm_kubernetes_cluster_node_pool(block) {
+    const attrs: ResourceAttributes = {};
+    if (str(block["vm_size"])) attrs.vm_size = str(block["vm_size"]);
+    if (block["node_count"] !== undefined) attrs.node_count = num(block["node_count"]);
+    if (block["min_count"] !== undefined) attrs.min_node_count = num(block["min_count"]);
+    if (block["max_count"] !== undefined) attrs.max_node_count = num(block["max_count"]);
+    if (str(block["os_type"])) attrs.os = str(block["os_type"]);
+    return attrs;
+  },
+
   azurerm_kubernetes_cluster(block) {
     const defaultPool = firstBlock(block, "default_node_pool");
     const attrs: ResourceAttributes = {};

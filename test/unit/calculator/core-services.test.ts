@@ -667,7 +667,7 @@ describe("kubernetes", () => {
     expect(spread.estimate.monthly_cost).toBe(6 * 1460);
     expect(spread.estimate.notes).toContain("6 nodes priced: 2 in each of 3 zones");
     const unreadable =
-      "GKE counts nodes per zone and the zones cannot be read here. Use a zonal location, or a node pool with node_locations.";
+      "GKE counts nodes per zone and the zones cannot be read here. Use a zonal cluster, or set node_locations on the node pool.";
     for (const attributes of [
       { zone: "us-central1" },
       {},
@@ -690,6 +690,24 @@ describe("kubernetes", () => {
       );
     expect((await cluster({ zone: "us-central1-a" })).estimate.monthly_cost).toBe(730 + 1460);
     expect((await cluster({ zone: "us-central1" })).missing).toBe(unreadable);
+    // A zonal cluster's node_locations is the zones added to its own.
+    const added = await cluster({
+      zone: "us-central1-a",
+      node_locations: ["us-central1-b", "us-central1-c"],
+    });
+    expect(added.estimate.monthly_cost).toBe(730 + 3 * 1460);
+    const none = await cluster({ zone: "us-central1-a", node_locations: [] });
+    expect(none.estimate.monthly_cost).toBe(730 + 1460);
+    expect((await cluster({ zone: "us-central1-a", inline_node_pools: true })).missing).toBe(
+      "Node pools declared inside a GKE cluster are not priced. Declare each as google_container_node_pool.",
+    );
+    expect((await cluster({ node_count: undefined })).missing).toBe(
+      "Declare the node count. None is assumed.",
+    );
+    const bare = await price(rated(gke), resource("google_container_cluster", {}));
+    expect(bare.estimate.notes).toContain(
+      "No nodes are declared on the cluster; only the control plane is priced",
+    );
     const removed = await cluster({ zone: "us-central1", remove_default_node_pool: true });
     expect(removed.estimate.monthly_cost).toBe(730);
     expect(removed.estimate.notes).toContain(

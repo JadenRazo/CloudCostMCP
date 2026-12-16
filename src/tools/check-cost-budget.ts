@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { CloudCostConfig } from "../types/config.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { parseTerraform } from "../parsers/index.js";
+import { forRegion } from "../parsers/region.js";
 import { mapRegion } from "../mapping/region-mapper.js";
 import { CostEngine } from "../calculator/cost-engine.js";
 import {
@@ -164,7 +165,7 @@ export async function checkCostBudget(
   const thresholds = resolveThresholds(params, config);
   const currency = params.currency ?? "USD";
 
-  const inventory = await parseTerraform(params.files, params.tfvars);
+  const inventory = forRegion(await parseTerraform(params.files, params.tfvars), params.region);
 
   // Refuse to silently default to AWS when no provider can be inferred.
   // A false "allow" here (wrong-provider pricing) is worse than a loud error.

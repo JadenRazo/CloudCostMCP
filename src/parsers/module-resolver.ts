@@ -1,13 +1,10 @@
 import { readdirSync, readFileSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { ParsedResource, CloudProvider } from "../types/index.js";
 import { parseHclToJson } from "./hcl-parser.js";
 import { resolveVariables, substituteVariables } from "./variable-resolver.js";
-import {
-  extractResources,
-  detectRegionFromProviders,
-  type DeclaredRegions,
-} from "./resource-extractor.js";
+import { extractResources, detectRegionFromProviders } from "./resource-extractor.js";
+import { noteAlias, regionEvidence, type RegionEvidence } from "./region.js";
 import { logger } from "../logger.js";
 import { resolveWithinBoundary } from "./path-safety.js";
 import { safeJsonParse } from "./safe-json.js";
@@ -34,6 +31,7 @@ const FORBIDDEN_MERGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function readTfFiles(
   dirPath: string,
   warnings: string[],
+  rootBoundary: string,
 ): Array<{ path: string; content: string }> {
   if (!existsSync(dirPath)) return [];
 
@@ -59,7 +57,7 @@ function readTfFiles(
       // Skipping an unreadable .tf file changes the cost estimate — log it
       // rather than silently under-counting the module's resources.
       warnings.push(
-        `Cannot read module file "${sanitizeForMessage(fullPath)}". Its resources are not in the estimate.`,
+        `Cannot read module file "${shownPath(fullPath, rootBoundary)}". Its resources are not in the estimate.`,
       );
       logger.warn("Cannot read module file; skipping", {
         path: sanitizeForMessage(fullPath),
@@ -191,12 +189,31 @@ function extractModuleInputs(moduleDeclaration: unknown): Record<string, unknown
   return inputs;
 }
 
-/** True when a module block carries a count or for_each meta-argument. */
+/** The provider configurations a module block hands to its module. */
+function moduleProviders(moduleDeclaration: unknown): [CloudProvider, unknown][] {
+  const block: unknown = Array.isArray(moduleDeclaration) ? moduleDeclaration[0] : undefined;
+  const providers =
+    block && typeof block === "object"
+      ? (block as Record<string, unknown>)["providers"]
+      : undefined;
+  if (!providers || typeof providers !== "object") return [];
+  return Object.entries(providers).map(([name, configuration]) => [
+    name.startsWith("aws") ? "aws" : name.startsWith("azurerm") ? "azure" : "gcp",
+    configuration,
+  ]);
+}
+
+/** A path as warnings show it: from the project root, not the host's. */
+function shownPath(path: string, rootBoundary: string): string {
+  return sanitizeForMessage(relative(rootBoundary, path) || ".");
+}
+
+/** True when a module block's count or for_each can make it more or less than one. */
 function isRepeated(moduleDeclaration: unknown): boolean {
   if (!Array.isArray(moduleDeclaration) || moduleDeclaration.length === 0) return false;
   const block: unknown = moduleDeclaration[0];
   if (!block || typeof block !== "object") return false;
-  return "count" in block || "for_each" in block;
+  return ("count" in block && block.count !== 1) || "for_each" in block;
 }
 
 /**
@@ -233,20 +250,20 @@ async function parseModuleDirectory(
   warnings: string[],
   depth: number,
   rootBoundary: string,
-  declaredRegions: DeclaredRegions = {},
+  regions: RegionEvidence = regionEvidence(),
 ): Promise<ParsedResource[]> {
   if (depth >= MAX_MODULE_DEPTH) {
     warnings.push(
-      `Module nesting depth limit (${MAX_MODULE_DEPTH}) reached at "${sanitizeForMessage(dirPath)}". Skipping further expansion.`,
+      `Module nesting depth limit (${MAX_MODULE_DEPTH}) reached at "${shownPath(dirPath, rootBoundary)}". Skipping further expansion.`,
     );
     return [];
   }
 
-  const tfFiles = readTfFiles(dirPath, warnings);
+  const tfFiles = readTfFiles(dirPath, warnings, rootBoundary);
   if (tfFiles.length === 0) {
     // An empty result would read as a module that costs nothing.
     warnings.push(
-      `No readable .tf files in module directory "${sanitizeForMessage(dirPath)}". Its resources are not in the estimate.`,
+      `No readable .tf files in module directory "${shownPath(dirPath, rootBoundary)}". Its resources are not in the estimate.`,
     );
     return [];
   }
@@ -290,14 +307,7 @@ async function parseModuleDirectory(
 
   for (const { path, json } of parsedJsons) {
     try {
-      const resources = extractResources(
-        json,
-        variables,
-        path,
-        defaultRegions,
-        warnings,
-        declaredRegions,
-      );
+      const resources = extractResources(json, variables, path, defaultRegions, warnings, regions);
       allResources.push(...resources);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -316,7 +326,7 @@ async function parseModuleDirectory(
     warnings,
     depth + 1,
     rootBoundary,
-    declaredRegions,
+    regions,
   );
   allResources.push(...nestedResources);
 
@@ -356,7 +366,7 @@ export async function resolveModules(
   warnings: string[],
   depth = 0,
   rootBoundary?: string,
-  declaredRegions: DeclaredRegions = {},
+  regions: RegionEvidence = regionEvidence(),
 ): Promise<ParsedResource[]> {
   const moduleBlock = hclJson["module"];
   if (!moduleBlock || typeof moduleBlock !== "object" || Array.isArray(moduleBlock)) {
@@ -407,6 +417,8 @@ export async function resolveModules(
     // Extract module inputs and substitute parent-scope variables so that
     // expressions like `instance_type = var.child_instance_type` are resolved
     // before being passed as overrides into the child module.
+    for (const [provider, configuration] of moduleProviders(moduleDeclaration))
+      noteAlias(provider, configuration, regions);
     if (isRepeated(moduleDeclaration))
       warnings.push(
         `Module "${safeModuleName}" uses count or for_each, which is not applied. Its resources are counted once.`,
@@ -497,7 +509,7 @@ export async function resolveModules(
       warnings,
       depth,
       boundary,
-      declaredRegions,
+      regions,
     );
 
     allResources.push(...prefixResources(childResources, moduleName));

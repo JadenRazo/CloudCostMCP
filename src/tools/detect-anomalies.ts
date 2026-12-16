@@ -6,6 +6,7 @@ import type { PricingEngine } from "../pricing/pricing-engine.js";
 import type { PricingCache } from "../pricing/cache.js";
 import type { CostEstimate } from "../types/pricing.js";
 import { parseTerraform } from "../parsers/index.js";
+import { forRegion } from "../parsers/region.js";
 import { mapRegion } from "../mapping/region-mapper.js";
 import { CostEngine } from "../calculator/cost-engine.js";
 import { shortStringSchema } from "../schemas/bounded.js";
@@ -142,7 +143,7 @@ export async function detectAnomalies(
   cache: PricingCache,
   config: CloudCostConfig,
 ): Promise<AnomalyResult> {
-  const inventory = await parseTerraform(params.files, params.tfvars);
+  const inventory = forRegion(await parseTerraform(params.files, params.tfvars), params.region);
 
   const targetProvider = params.provider;
   const targetRegion =

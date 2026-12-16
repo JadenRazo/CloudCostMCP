@@ -546,7 +546,7 @@ describe("the region an estimate is priced in", () => {
     );
     expect(inventory.region).toBe("us-east-1");
     expect(inventory.parse_warnings).toEqual([
-      "The provider region could not be read, so the estimate is incomplete. Supply its variable.",
+      "The region could not be read. Pass a region, write it as a literal or supply its variable.",
     ]);
   });
 });

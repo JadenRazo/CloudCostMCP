@@ -1,5 +1,16 @@
 import type { CloudProvider, ParsedResource } from "../../types/resources.js";
-import { num as asNumber, reader, noteUnreadable, type Reader } from "../extractors/helpers.js";
+import {
+  countOf,
+  firstBlock,
+  lambdaArchitecture,
+  num as asNumber,
+  poolNames,
+  reader,
+  noteUnreadable,
+  type Reader,
+} from "../extractors/helpers.js";
+import { REGION_DEFAULTS, noteRegion, regionEvidence, type RegionEvidence } from "../region.js";
+import { sanitizeForMessage } from "../../util/sanitize.js";
 import type { PulumiResource } from "./pulumi-types.js";
 
 /** Map from Pulumi resource type to { internal type, provider }. */
@@ -45,16 +56,22 @@ const PULUMI_TYPE_MAP: Record<string, { type: string; provider: CloudProvider }>
 export function mapPulumiResource(
   resource: PulumiResource,
   warnings: string[],
+  regions: RegionEvidence = regionEvidence(),
 ): ParsedResource | null {
   const mapping = PULUMI_TYPE_MAP[resource.type];
   if (!mapping) {
-    warnings.push(`Unsupported Pulumi resource type: ${resource.type}`);
+    warnings.push(`Unsupported Pulumi resource type: ${sanitizeForMessage(resource.type, 128)}`);
     return null;
   }
 
   const name = extractNameFromUrn(resource.urn);
   const merged = mergeInputsOutputs(resource);
-  const region = extractRegion(merged, mapping.provider);
+  const region =
+    noteRegion(
+      mapping.provider,
+      { ...merged, availability_zone: merged.availabilityZone },
+      regions,
+    ) ?? REGION_DEFAULTS[mapping.provider];
   const inputs = reader();
   const attributes = extractAttributes(resource.type, merged, inputs);
   noteUnreadable(attributes, inputs.unreadable, resource.id ?? name, warnings);
@@ -89,46 +106,6 @@ function mergeInputsOutputs(resource: PulumiResource): Record<string, unknown> {
 }
 
 /**
- * Extract the region from resource properties. For AWS, the availability zone
- * (e.g. "us-east-1a") is trimmed to derive the region ("us-east-1"). For Azure
- * and GCP, the location/zone field is used directly.
- */
-function extractRegion(props: Record<string, unknown>, provider: CloudProvider): string {
-  const DEFAULTS: Record<CloudProvider, string> = {
-    aws: "us-east-1",
-    azure: "eastus",
-    gcp: "us-central1",
-  };
-
-  if (provider === "aws") {
-    const az = asString(props.availabilityZone);
-    if (az) {
-      // Strip trailing letter(s) from AZ to get region: "us-east-1a" -> "us-east-1"
-      return az.replace(/[a-z]+$/, "");
-    }
-    const region = asString(props.region);
-    if (region) return region;
-  }
-
-  if (provider === "azure") {
-    const location = asString(props.location);
-    if (location) return location;
-  }
-
-  if (provider === "gcp") {
-    const zone = asString(props.zone);
-    if (zone) {
-      // Strip trailing "-a"/"-b"/etc: "us-central1-a" -> "us-central1"
-      return zone.replace(/-[a-z]$/, "");
-    }
-    const region = asString(props.region);
-    if (region) return region;
-  }
-
-  return DEFAULTS[provider];
-}
-
-/**
  * Extract resource attributes, mapping Pulumi camelCase properties to
  * internal snake_case names.
  */
@@ -141,6 +118,7 @@ function extractAttributes(
     case "aws:ec2/instance:Instance":
       return {
         instance_type: asString(props.instanceType),
+        tenancy: asString(props.tenancy) || undefined,
         ami: asString(props.ami),
       };
 
@@ -178,6 +156,7 @@ function extractAttributes(
       return {
         memory_size: inputs.number("memory_size", props.memorySize),
         timeout: inputs.number("timeout", props.timeout),
+        ...lambdaArchitecture(props.architectures),
       };
 
     case "aws:dynamodb/table:Table":
@@ -185,6 +164,9 @@ function extractAttributes(
         billing_mode: asString(props.billingMode) ?? "PROVISIONED",
         read_capacity: inputs.number("read_capacity", props.readCapacity),
         write_capacity: inputs.number("write_capacity", props.writeCapacity),
+        table_class: asString(props.tableClass) || undefined,
+        global_secondary_index_count: countOf(props.globalSecondaryIndexes),
+        replica_count: countOf(props.replicas),
       };
 
     case "aws:route53/zone:Zone":
@@ -202,8 +184,14 @@ function extractAttributes(
         vm_size: asString(props.vmSize),
       };
 
-    case "azure:containerservice:KubernetesCluster":
-      return {};
+    case "azure:containerservice:KubernetesCluster": {
+      const pool = firstBlock(props, "defaultNodePool");
+      return {
+        vm_size: asString(pool.vmSize),
+        node_count: inputs.number("node_count", pool.nodeCount),
+        min_node_count: inputs.number("min_node_count", pool.minCount),
+      };
+    }
 
     case "azure:sql:Database":
       return {
@@ -245,7 +233,15 @@ function extractAttributes(
 
     case "gcp:container:Cluster":
       return {
+        machine_type: asString(firstBlock(props, "nodeConfig").machineType),
         node_count: inputs.number("node_count", props.initialNodeCount),
+        remove_default_node_pool: inputs.flag(
+          "remove_default_node_pool",
+          props.removeDefaultNodePool,
+        ),
+        zone: asString(props.location),
+        node_locations: props.nodeLocations,
+        inline_node_pools: poolNames(props.nodePools),
       };
 
     case "gcp:cloudfunctions:Function":

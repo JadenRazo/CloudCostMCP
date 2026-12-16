@@ -11,23 +11,26 @@ const ZONE = /^[a-z]+-[a-z]+\d+-[a-z]$/;
 
 /**
  * How many zones a GKE node count applies to. GKE counts nodes per zone, so a
- * count is priced only when the zones can be read: a zonal location, or a node
- * pool's own node_locations. A regional location runs nodes in zones this tool
- * cannot see, and one zone is not assumed.
+ * count is priced only when the zones can be read. A node pool's node_locations
+ * is all of its zones. A zonal cluster's is the zones added to its own. The
+ * parser marks a pool whose cluster may add zones. A regional location runs
+ * nodes in zones this tool cannot see, and one zone is not assumed.
  */
 function gkeZones(resource: ParsedResource): number {
-  const locations: unknown = resource.attributes.node_locations;
-  if (
-    resource.type === "google_container_node_pool" &&
-    Array.isArray(locations) &&
-    locations.length > 0 &&
-    locations.every((zone) => typeof zone === "string" && ZONE.test(zone))
-  )
-    return new Set(locations).size;
+  const isPool = resource.type === "google_container_node_pool";
+  const written: unknown = resource.attributes.node_locations;
+  const zones =
+    Array.isArray(written) && written.every((z) => typeof z === "string" && ZONE.test(z))
+      ? (written as string[])
+      : undefined;
+  if (isPool && zones && zones.length > 0) return new Set(zones).size;
   const location: unknown = resource.attributes.zone;
-  if (locations === undefined && typeof location === "string" && ZONE.test(location)) return 1;
+  if (typeof location === "string" && ZONE.test(location)) {
+    if (written === undefined) return 1;
+    if (!isPool && zones) return new Set([location, ...zones]).size;
+  }
   throw new Unavailable(
-    "GKE counts nodes per zone and the zones cannot be read here. Use a zonal location, or a node pool with node_locations.",
+    "GKE counts nodes per zone and the zones cannot be read here. Use a zonal cluster, or set node_locations on the node pool.",
   );
 }
 
@@ -107,6 +110,10 @@ export async function calculateKubernetesCost(
   pricingEngine: PricingEngine,
   monthlyHours: number = 730,
 ): Promise<CostEstimate> {
+  if (resource.attributes.inline_node_pools === true)
+    throw new Unavailable(
+      "Node pools declared inside a GKE cluster are not priced. Declare each as google_container_node_pool.",
+    );
   const notes: string[] = [];
   const breakdown: CostLineItem[] = [];
 
@@ -142,12 +149,17 @@ export async function calculateKubernetesCost(
   const zones = perZone && perZone > 0 && GKE_TYPES.has(resource.type) ? gkeZones(resource) : 1;
   const nodeCount = perZone === undefined ? undefined : perZone * zones;
 
-  if (nodeCount && nodeCount > 0) {
-    const nodeInstanceType =
-      resource.attributes.instance_type ??
-      resource.attributes.vm_size ??
-      resource.attributes.machine_type;
+  const nodeInstanceType =
+    resource.attributes.instance_type ??
+    resource.attributes.vm_size ??
+    resource.attributes.machine_type;
+  if (!removed && nodeCount === undefined) {
+    if (nodeInstanceType) throw new Unavailable("Declare the node count. None is assumed.");
+    if (resource.type === "google_container_cluster")
+      notes.push("No nodes are declared on the cluster; only the control plane is priced");
+  }
 
+  if (nodeCount && nodeCount > 0) {
     if (nodeInstanceType) {
       // Construct a synthetic compute resource for a single node to price it.
       const nodeResource: ParsedResource = {

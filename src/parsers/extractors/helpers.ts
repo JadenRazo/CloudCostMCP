@@ -1,4 +1,5 @@
 import type { ResourceAttributes } from "../../types/index.js";
+import { sanitizeForMessage } from "../../util/sanitize.js";
 
 export type AttributeExtractor = (block: Record<string, unknown>) => ResourceAttributes;
 
@@ -123,6 +124,29 @@ export function reader() {
 
 export type Reader = ReturnType<typeof reader>;
 
+/** How many blocks were written. One that is not a list counts as one. */
+export function countOf(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  return Array.isArray(value) ? value.length : 1;
+}
+
+/** The names of GKE node pools declared inside a cluster. */
+export function poolNames(value: unknown): unknown[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  const pools: unknown[] = Array.isArray(value) ? value : [value];
+  return pools.map((pool) =>
+    pool && typeof pool === "object" ? ((pool as Record<string, unknown>).name ?? null) : null,
+  );
+}
+
+/** Lambda architectures, kept as written when they are not a list of names. */
+export function lambdaArchitecture(value: unknown): Record<string, unknown> {
+  if (value === undefined || value === null) return {};
+  if (!Array.isArray(value) || !value.every((name) => typeof name === "string"))
+    return { architectures: value };
+  return value.length > 0 ? { architecture: value[0] } : {};
+}
+
 /** Records unreadable cost inputs on the resource, which leaves it unpriced, and warns. */
 export function noteUnreadable(
   attributes: ResourceAttributes,
@@ -133,7 +157,7 @@ export function noteUnreadable(
   if (names.length === 0) return;
   attributes.unreadable = [...new Set(names)];
   warnings.push(
-    `Resource "${id}" has ${attributes.unreadable.join(", ")} that could not be read, ` +
+    `Resource "${sanitizeForMessage(id)}" has ${attributes.unreadable.join(", ")} that could not be read, ` +
       "so it is left unpriced. Write a literal value or supply its variable.",
   );
 }

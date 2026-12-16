@@ -6,8 +6,10 @@ import {
   extractResources,
   detectRegionFromProviders,
   providerRegion,
-  type DeclaredRegions,
+  aliasRegions,
 } from "./resource-extractor.js";
+import { REGION_DEFAULTS, chooseRegion, regionEvidence } from "./region.js";
+import { settleGkeNodes } from "./gke.js";
 import { resolveModules, mergeHclJsons } from "./module-resolver.js";
 import { logger } from "../logger.js";
 
@@ -26,12 +28,6 @@ export { detectFormat, getParser, registerParser, listParsers } from "./format-d
 // ---------------------------------------------------------------------------
 // Provider + region inference
 // ---------------------------------------------------------------------------
-
-const PROVIDER_DEFAULTS: Record<CloudProvider, string> = {
-  aws: "us-east-1",
-  azure: "eastus",
-  gcp: "us-central1",
-};
 
 /**
  * Heuristically determine the primary provider from a set of parsed resources.
@@ -125,7 +121,7 @@ export async function parseTerraform(
     logger.warn("No files were successfully parsed");
     return {
       provider: "aws",
-      region: PROVIDER_DEFAULTS["aws"],
+      region: REGION_DEFAULTS.aws,
       resources: [],
       total_count: 0,
       by_type: {},
@@ -149,17 +145,10 @@ export async function parseTerraform(
 
   // Step 5: Extract resources from each file
   const allResources: ParsedResource[] = [];
-  const declaredRegions: DeclaredRegions = {};
+  const regions = regionEvidence(aliasRegions(combined, variables));
   for (const { path, json } of parsedJsons) {
     try {
-      const resources = extractResources(
-        json,
-        variables,
-        path,
-        defaultRegions,
-        warnings,
-        declaredRegions,
-      );
+      const resources = extractResources(json, variables, path, defaultRegions, warnings, regions);
       allResources.push(...resources);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -190,7 +179,7 @@ export async function parseTerraform(
         warnings,
         0,
         undefined,
-        declaredRegions,
+        regions,
       );
       allResources.push(...moduleResources);
     } catch (err) {
@@ -202,21 +191,13 @@ export async function parseTerraform(
 
   // Step 7: Build inventory
   const dominantProvider = inferDominantProvider(allResources);
-  // One region prices the whole estimate. When every resource of the dominant
-  // provider names the same region, that is the one: the azurerm provider
-  // block, for instance, has no location of its own.
-  const fromProvider = providerRegion(combined, dominantProvider, variables);
-  const named = [...(declaredRegions[dominantProvider] ?? [])];
-  const dominantRegion =
-    fromProvider.declared ?? (named.length === 1 ? named[0] : PROVIDER_DEFAULTS[dominantProvider]);
-  if (fromProvider.unreadable)
-    warnings.push(
-      "The provider region could not be read, so the estimate is incomplete. Supply its variable.",
-    );
-  if (named.some((region) => region !== dominantRegion))
-    warnings.push(
-      "Resources declare more than one region. Every resource is priced in one region, so estimate each region on its own.",
-    );
+  const dominantRegion = chooseRegion(
+    dominantProvider,
+    providerRegion(combined, dominantProvider, variables),
+    regions,
+    warnings,
+  );
+  settleGkeNodes(allResources);
 
   const byType: Record<string, number> = {};
   for (const r of allResources) {

@@ -4,6 +4,7 @@ import type { CloudProvider } from "../types/resources.js";
 import type { CloudCostConfig } from "../types/config.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { parseTerraformPlan } from "../parsers/terraform/plan-parser.js";
+import { forRegion } from "../parsers/region.js";
 import { CostEngine } from "../calculator/cost-engine.js";
 import { mapRegion } from "../mapping/region-mapper.js";
 import { SUPPORTED_CURRENCIES, convertCurrency } from "../currency.js";
@@ -81,7 +82,12 @@ export async function analyzePlan(
   pricingEngine: PricingEngine,
   config: CloudCostConfig,
 ): Promise<AnalyzePlanResult> {
-  const analysis = parseTerraformPlan(params.plan_json);
+  const parsed = parseTerraformPlan(params.plan_json);
+  const analysis = {
+    ...parsed,
+    before: forRegion(parsed.before, params.region),
+    after: forRegion(parsed.after, params.region),
+  };
 
   const targetProvider: CloudProvider = params.provider ?? analysis.after.provider;
 

@@ -10,6 +10,8 @@ import { logger } from "../../logger.js";
 import { safeJsonParse } from "../safe-json.js";
 import { sanitizeForMessage } from "../../util/sanitize.js";
 import { typedAttributes } from "../resource-extractor.js";
+import { REGION_DEFAULTS, chooseRegion, noteRegion, regionEvidence } from "../region.js";
+import { settleGkeNodes } from "../gke.js";
 
 // ---------------------------------------------------------------------------
 // Provider detection from the Terraform provider string
@@ -43,45 +45,6 @@ function detectProviderFromString(providerAddr: string): CloudProvider | undefin
     }
   }
   return undefined;
-}
-
-// ---------------------------------------------------------------------------
-// Region detection from instance attributes
-// ---------------------------------------------------------------------------
-
-const PROVIDER_DEFAULTS: Record<CloudProvider, string> = {
-  aws: "us-east-1",
-  azure: "eastus",
-  gcp: "us-central1",
-};
-
-function detectRegion(attrs: Record<string, unknown>, provider: CloudProvider): string {
-  switch (provider) {
-    case "aws": {
-      // availability_zone "us-east-1a" → "us-east-1"
-      const az = str(attrs["availability_zone"]);
-      if (az) return az.replace(/[a-z]$/, "");
-      const region = str(attrs["region"]);
-      if (region) return region;
-      return PROVIDER_DEFAULTS.aws;
-    }
-    case "azure": {
-      const location = str(attrs["location"]);
-      if (location) return location;
-      return PROVIDER_DEFAULTS.azure;
-    }
-    case "gcp": {
-      // zone "us-central1-a" → "us-central1"
-      const zone = str(attrs["zone"]);
-      if (zone) {
-        const parts = zone.split("-");
-        return parts.length > 2 ? parts.slice(0, -1).join("-") : zone;
-      }
-      const region = str(attrs["region"]);
-      if (region) return region;
-      return PROVIDER_DEFAULTS.gcp;
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -185,7 +148,7 @@ export function parseTerraformState(stateJson: string): ResourceInventory {
     logger.error("Failed to parse Terraform state JSON", { error: safeMsg });
     return {
       provider: "aws",
-      region: PROVIDER_DEFAULTS.aws,
+      region: REGION_DEFAULTS.aws,
       resources: [],
       total_count: 0,
       by_type: {},
@@ -196,7 +159,7 @@ export function parseTerraformState(stateJson: string): ResourceInventory {
   if (!Array.isArray(state.resources)) {
     return {
       provider: "aws",
-      region: PROVIDER_DEFAULTS.aws,
+      region: REGION_DEFAULTS.aws,
       resources: [],
       total_count: 0,
       by_type: {},
@@ -205,6 +168,7 @@ export function parseTerraformState(stateJson: string): ResourceInventory {
   }
 
   const allResources: ParsedResource[] = [];
+  const regions = regionEvidence();
 
   for (const block of state.resources) {
     // Skip data sources
@@ -222,7 +186,7 @@ export function parseTerraformState(stateJson: string): ResourceInventory {
 
     for (const instance of block.instances) {
       const attrs = instance.attributes ?? {};
-      const region = detectRegion(attrs, provider);
+      const region = noteRegion(provider, attrs, regions) ?? REGION_DEFAULTS[provider];
       const tags = extractTags(attrs);
       // The resource type's own extractor reads what a configuration would give.
       const attributes = {
@@ -267,10 +231,9 @@ export function parseTerraformState(stateJson: string): ResourceInventory {
     }
   }
 
-  // Use the region of the first resource of the dominant provider, or the default
-  const dominantRegion =
-    allResources.find((r) => r.provider === dominantProvider)?.region ??
-    PROVIDER_DEFAULTS[dominantProvider];
+  // State holds no provider configuration, so only the resources name a region.
+  const dominantRegion = chooseRegion(dominantProvider, { unreadable: false }, regions, warnings);
+  settleGkeNodes(allResources, true);
 
   const byType: Record<string, number> = {};
   for (const r of allResources) {

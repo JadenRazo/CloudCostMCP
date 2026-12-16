@@ -1,0 +1,149 @@
+import type { CloudProvider, ResourceInventory } from "../types/index.js";
+
+// One region prices a whole estimate. Every parser chooses it here, from what
+// the provider configuration and the resources declare.
+
+export const REGION_DEFAULTS: Record<CloudProvider, string> = {
+  aws: "us-east-1",
+  azure: "eastus",
+  gcp: "us-central1",
+};
+
+export const UNREAD_REGION =
+  "The region could not be read. Pass a region, write it as a literal or supply its variable.";
+export const SEVERAL_REGIONS =
+  "Resources declare more than one region. Every resource is priced in one region, so estimate each region on its own.";
+
+/** A region that a provider configuration declares, or that it wrote unreadably. */
+export interface ProviderRegion {
+  declared?: string;
+  unreadable: boolean;
+}
+
+/** What resources say about where they are. */
+export interface RegionEvidence {
+  named: Partial<Record<CloudProvider, Set<string>>>;
+  /** Wrote a place that does not resolve, such as an unset variable or a local. */
+  unreadable: Set<CloudProvider>;
+  /** Took the place from another resource, which may itself name it. */
+  referenced: Set<CloudProvider>;
+  /** Used an aliased provider configuration whose region does not resolve. */
+  unreadableAlias: Set<CloudProvider>;
+  /** Regions of aliased provider configurations, keyed as in "aws.west". */
+  aliases: Map<string, ProviderRegion>;
+}
+
+export function regionEvidence(aliases = new Map<string, ProviderRegion>()): RegionEvidence {
+  return {
+    named: {},
+    unreadable: new Set(),
+    referenced: new Set(),
+    unreadableAlias: new Set(),
+    aliases,
+  };
+}
+
+const PLACE_KEYS: Record<CloudProvider, readonly string[]> = {
+  aws: ["region", "availability_zone", "arn"],
+  azure: ["location"],
+  gcp: ["zone", "region", "location"],
+};
+
+const AWS_REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+// "us-east-1a", or a local zone such as "us-west-2-lax-1a".
+const AWS_ZONE = /^([a-z]{2}(?:-[a-z]+)+?-\d+)(?:[a-z]|-[a-z0-9]+-\d+[a-z])$/;
+const GCP_PLACE = /^([a-z]+-[a-z]+\d+)(?:-[a-z])?$/;
+const REFERENCE = /^\$\{(?!(?:var|local|each|count)\.)[a-z_][\w-]*\.[^\s(){}?:]+\}$/i;
+
+/** The region a literal place is in. Undefined for a global or multi-region place. */
+export function regionOf(provider: CloudProvider, key: string, place: string): string | undefined {
+  switch (provider) {
+    case "aws":
+      if (key === "arn") {
+        const region = place.split(":")[3] ?? "";
+        return place.startsWith("arn:aws") && AWS_REGION.test(region) ? region : undefined;
+      }
+      return AWS_REGION.test(place) ? place : AWS_ZONE.exec(place)?.[1];
+    case "azure": {
+      // "West Europe" and "westeurope" name the same location.
+      if (!/^[a-z0-9 ]+$/i.test(place)) return undefined;
+      const location = place.toLowerCase().replace(/ /g, "");
+      return location && location !== "global" ? location : undefined;
+    }
+    case "gcp":
+      // State files can hold a zone or region as the last part of a URL.
+      return GCP_PLACE.exec((place.split("/").pop() ?? "").toLowerCase())?.[1];
+  }
+}
+
+/** Records where a resource says it is, and returns its region when that can be read. */
+export function noteRegion(
+  provider: CloudProvider,
+  values: Record<string, unknown>,
+  evidence: RegionEvidence,
+): string | undefined {
+  const unresolved: string[] = [];
+  for (const key of PLACE_KEYS[provider]) {
+    const place = values[key];
+    if (typeof place !== "string" || place === "") continue;
+    const region = regionOf(provider, key, place);
+    if (region) {
+      (evidence.named[provider] ??= new Set()).add(region);
+      return region;
+    }
+    // A template expression. Other text is a literal that names no one region.
+    if (place.includes("${") || place.startsWith("[")) unresolved.push(place);
+  }
+  if (unresolved.length > 0)
+    (unresolved.every((place) => REFERENCE.test(place))
+      ? evidence.referenced
+      : evidence.unreadable
+    ).add(provider);
+  return undefined;
+}
+
+/** Records the region of an aliased provider configuration that something uses. */
+export function noteAlias(
+  provider: CloudProvider,
+  configuration: unknown,
+  evidence: RegionEvidence,
+): void {
+  if (typeof configuration !== "string") return;
+  const alias = evidence.aliases.get(configuration.replace(/^\$\{|\}$/g, ""));
+  if (!alias) return;
+  if (alias.declared) (evidence.named[provider] ??= new Set()).add(alias.declared);
+  else if (alias.unreadable) evidence.unreadableAlias.add(provider);
+}
+
+/**
+ * The one region to price in: the provider configuration's, else the one region
+ * resources declare, else the provider default. Warns when that region could
+ * not be read or does not hold for every resource.
+ */
+export function chooseRegion(
+  provider: CloudProvider,
+  configured: ProviderRegion,
+  evidence: RegionEvidence,
+  warnings: string[],
+): string {
+  const named = [...(evidence.named[provider] ?? [])];
+  const region = configured.declared ?? (named.length === 1 ? named[0] : REGION_DEFAULTS[provider]);
+  const unread =
+    configured.unreadable ||
+    evidence.unreadableAlias.has(provider) ||
+    (!configured.declared &&
+      (evidence.unreadable.has(provider) ||
+        (named.length === 0 && evidence.referenced.has(provider))));
+  if (unread) warnings.push(UNREAD_REGION);
+  if (named.some((name) => name !== region)) warnings.push(SEVERAL_REGIONS);
+  return region;
+}
+
+/** Drops the unread-region warning once the caller has passed the region. */
+export function forRegion(inventory: ResourceInventory, region?: string): ResourceInventory {
+  if (!region) return inventory;
+  return {
+    ...inventory,
+    parse_warnings: inventory.parse_warnings.filter((warning) => warning !== UNREAD_REGION),
+  };
+}

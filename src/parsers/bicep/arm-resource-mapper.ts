@@ -2,6 +2,7 @@ import type { ParsedResource } from "../../types/resources.js";
 import { reader, noteUnreadable, type Reader } from "../extractors/helpers.js";
 import type { ArmResource } from "./arm-types.js";
 import { sanitizeForMessage } from "../../util/sanitize.js";
+import { noteRegion, regionEvidence, type RegionEvidence } from "../region.js";
 
 /** Map from ARM resource type (case-insensitive key) to internal Terraform-style type. */
 const ARM_TYPE_MAP: Record<string, string> = {
@@ -32,10 +33,13 @@ export function mapArmResource(
   parameters: Record<string, unknown>,
   filePath: string,
   warnings: string[],
+  regions: RegionEvidence = regionEvidence(),
 ): ParsedResource | null {
   const internalType = ARM_TYPE_MAP[resource.type.toLowerCase()];
   if (!internalType) {
-    warnings.push(`Unsupported ARM resource type: ${resource.type} (${resource.name})`);
+    warnings.push(
+      `Unsupported ARM resource type: ${sanitizeForMessage(resource.type, 128)} (${sanitizeForMessage(resource.name, 128)})`,
+    );
     return null;
   }
 
@@ -56,8 +60,8 @@ export function mapArmResource(
     );
 
   const props = resource.properties ?? {};
-  const resolvedLocation = resolveParam(resource.location, parameters);
-  const effectiveRegion = typeof resolvedLocation === "string" ? resolvedLocation : region;
+  const location = resolveParam(resource.location, parameters);
+  const effectiveRegion = noteRegion("azure", { location }, regions) ?? region;
 
   const inputs = reader();
   const attributes = extractAttributes(
@@ -161,6 +165,10 @@ function extractAttributes(
       const firstPool = pools?.[0];
       return {
         node_count: inputs.number("node_count", resolveParam(firstPool?.count, parameters)),
+        min_node_count: inputs.number(
+          "min_node_count",
+          resolveParam(firstPool?.minCount, parameters),
+        ),
         vm_size: typeof firstPool?.vmSize === "string" ? firstPool.vmSize : undefined,
       };
     }
@@ -169,6 +177,7 @@ function extractAttributes(
       return {
         sku: resource.sku?.name,
         tier: resource.sku?.tier,
+        capacity: inputs.number("capacity", resolveParam(resource.sku?.capacity, parameters)),
       };
 
     case "microsoft.web/sites":
@@ -193,6 +202,10 @@ function extractAttributes(
       const dbProps = props;
       return {
         kind: resource.kind,
+        // Each region is billed. An expression is kept as written, and not priced.
+        geo_location_count: Array.isArray(dbProps.locations)
+          ? dbProps.locations.length
+          : dbProps.locations,
         database_account_offer_type:
           typeof dbProps.databaseAccountOfferType === "string"
             ? dbProps.databaseAccountOfferType

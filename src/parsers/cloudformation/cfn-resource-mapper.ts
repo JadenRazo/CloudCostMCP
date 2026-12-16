@@ -1,5 +1,8 @@
 import type { ParsedResource } from "../../types/resources.js";
+import { sanitizeForMessage } from "../../util/sanitize.js";
 import {
+  countOf,
+  lambdaArchitecture,
   num as asNumber,
   coerceToString,
   reader,
@@ -40,9 +43,16 @@ export function mapCfnResource(
 ): ParsedResource | null {
   const internalType = CFN_TYPE_MAP[resource.Type];
   if (!internalType) {
-    warnings.push(`Unsupported CloudFormation resource type: ${resource.Type} (${logicalId})`);
+    warnings.push(
+      `Unsupported CloudFormation resource type: ${sanitizeForMessage(resource.Type, 128)} (${sanitizeForMessage(logicalId, 128)})`,
+    );
     return null;
   }
+
+  if (resource.Condition !== undefined)
+    warnings.push(
+      `CloudFormation resource "${sanitizeForMessage(logicalId, 128)}" has a condition, which is not evaluated. It is counted.`,
+    );
 
   const props = resource.Properties ?? {};
   const inputs = reader();
@@ -70,6 +80,7 @@ function extractAttributes(
     case "AWS::EC2::Instance":
       return {
         instance_type: inputs.text("instance_type", props.InstanceType),
+        tenancy: inputs.text("tenancy", props.Tenancy),
         ami: asString(props.ImageId),
       };
 
@@ -107,6 +118,7 @@ function extractAttributes(
       return {
         memory_size: inputs.number("memory_size", props.MemorySize),
         timeout: inputs.number("timeout", props.Timeout),
+        ...lambdaArchitecture(props.Architectures),
       };
 
     case "AWS::DynamoDB::Table":
@@ -120,10 +132,12 @@ function extractAttributes(
           "write_capacity",
           (props.ProvisionedThroughput as Record<string, unknown> | undefined)?.WriteCapacityUnits,
         ),
+        table_class: inputs.text("table_class", props.TableClass),
+        global_secondary_index_count: countOf(props.GlobalSecondaryIndexes),
       };
 
     case "AWS::SQS::Queue":
-      return {};
+      return { fifo_queue: inputs.flag("fifo_queue", props.FifoQueue) };
 
     case "AWS::Route53::HostedZone":
       return {};
