@@ -6,17 +6,29 @@ const CLUSTER_REFERENCE =
 /**
  * The clusters a node pool's `cluster` argument can mean. A reference names a
  * cluster resource, in whichever module it was written. A plain name, or the
- * last part of a cluster id, also has to be in the pool's location.
+ * last part of a cluster id, also has to be in the pool's location, and in its
+ * project where both say one.
  */
 function clustersOf(pool: ParsedResource, clusters: ParsedResource[]): ParsedResource[] {
-  const { cluster: written, zone: location } = pool.attributes as Record<string, unknown>;
+  const {
+    cluster: written,
+    zone: location,
+    gke_project: ownProject,
+  } = pool.attributes as Record<string, unknown>;
   if (typeof written !== "string") return [];
   const reference = CLUSTER_REFERENCE.exec(written)?.[1];
   if (reference) return clusters.filter((cluster) => cluster.name === reference);
   if (written.includes("${") || typeof location !== "string") return [];
   const name = written.split("/").pop();
+  // A cluster id names the project itself.
+  const project = /projects\/([^/]+)\//.exec(written)?.[1] ?? ownProject;
   return clusters.filter(
-    ({ attributes }) => attributes.cluster_name === name && attributes.zone === location,
+    ({ attributes }) =>
+      attributes.cluster_name === name &&
+      attributes.zone === location &&
+      (project === undefined ||
+        attributes.gke_project === undefined ||
+        attributes.gke_project === project),
   );
 }
 
@@ -41,7 +53,13 @@ export function settleGkeNodes(resources: ParsedResource[], computed = false): v
     Array.isArray(zones) ? zones.length > 0 : zones !== undefined;
   for (const pool of pools) {
     const matches = clustersOf(pool, clusters);
-    const { cluster: _cluster, pool_name: name, node_locations: own, ...rest } = pool.attributes;
+    const {
+      cluster: _cluster,
+      gke_project: _project,
+      pool_name: name,
+      node_locations: own,
+      ...rest
+    } = pool.attributes;
     if (name !== undefined)
       for (const cluster of matches)
         managed.set(cluster, (managed.get(cluster) ?? new Set()).add(name));
@@ -55,7 +73,12 @@ export function settleGkeNodes(resources: ParsedResource[], computed = false): v
   }
 
   for (const cluster of clusters) {
-    const { inline_node_pools: names, cluster_name: _name, ...rest } = cluster.attributes;
+    const {
+      inline_node_pools: names,
+      cluster_name: _name,
+      gke_project: _project,
+      ...rest
+    } = cluster.attributes;
     const listed: unknown[] = Array.isArray(names) ? names : [];
     // The default pool is priced from the cluster's own count, when it has one.
     const pricedElsewhere = (name: unknown) =>

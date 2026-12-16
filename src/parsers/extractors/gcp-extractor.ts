@@ -58,6 +58,7 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];
     // The names match node pools to their cluster. They are dropped after that.
     if (str(block["name"])) attrs.cluster_name = str(block["name"]);
+    if (str(block["project"])) attrs.gke_project = str(block["project"]);
     const inline = poolNames(block["node_pool"]);
     if (inline) attrs.inline_node_pools = inline;
     return attrs;
@@ -70,6 +71,7 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     if (str(nodeConfig["machine_type"])) attrs.machine_type = str(nodeConfig["machine_type"]);
     if (str(block["cluster"])) attrs.cluster = str(block["cluster"]);
     if (str(block["name"])) attrs.pool_name = str(block["name"]);
+    if (str(block["project"])) attrs.gke_project = str(block["project"]);
     if (block["node_count"] !== undefined) attrs.node_count = num(block["node_count"]);
     if (str(block["location"])) attrs.zone = str(block["location"]);
     if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];

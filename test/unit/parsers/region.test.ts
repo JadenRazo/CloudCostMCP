@@ -10,6 +10,7 @@ import {
   UNREAD_REGIONS,
   forRegion,
   regionOf,
+  unreadBeside,
 } from "../../../src/parsers/region.js";
 
 const hcl = (content: string) => parseTerraform([{ path: "main.tf", content }]);
@@ -134,6 +135,46 @@ describe("a region that passing one does not settle", () => {
     expect(await warned("each.value.location")).toEqual([UNREAD_REGIONS]);
   });
 
+  it("keeps it for an unread region beside a provider region that is read", async () => {
+    const perInstance = web({
+      for_each: '{ primary = "us-east-1", dr = "eu-west-1" }',
+      region: "each.value",
+    });
+    const split = web({ region: "local.primary" }) + web({ region: "local.secondary" }, "b");
+    for (const content of [perInstance, split, web({ region: "local.dr" })]) {
+      const inventory = await hcl(main + content);
+      expect(inventory.region).toBe("eu-west-1");
+      expect(inventory.parse_warnings).toEqual([UNREAD_REGIONS]);
+      expect(forRegion(inventory, "eu-west-1").parse_warnings).toEqual([UNREAD_REGIONS]);
+    }
+    // A zone is inside the provider's region.
+    expect((await hcl(main + web({ availability_zone: "local.az" }))).parse_warnings).toEqual([]);
+  });
+
+  it("takes one expression on the provider and on resources as one region", async () => {
+    const google = 'variable "region" {}\n' + block('provider "google"', { region: "var.region" });
+    const service = (location: string) =>
+      block('resource "google_cloud_run_service" "s"', { location });
+    const same = await hcl(google + service("var.region"));
+    expect(same.parse_warnings).toEqual([UNREAD_REGION]);
+    expect(forRegion(same, "europe-west1").parse_warnings).toEqual([]);
+    const other = await hcl(google + service("local.elsewhere"));
+    expect(other.parse_warnings).toEqual([UNREAD_REGIONS]);
+  });
+
+  it("settles an unread provider region only with the region resources declare", async () => {
+    const inventory = await hcl(
+      'variable "region" {}\n' +
+        block('provider "aws"', { region: "var.region" }) +
+        block('provider "aws"', { alias: '"dr"', region: '"us-west-2"' }) +
+        web() +
+        web({ provider: "aws.dr" }, "dr"),
+    );
+    expect(inventory.parse_warnings).toEqual([unreadBeside("us-west-2")]);
+    expect(forRegion(inventory, "eu-west-1").parse_warnings).toHaveLength(1);
+    expect(forRegion(inventory, "us-west-2").parse_warnings).toEqual([]);
+  });
+
   it("does not take two unread zones for two regions", async () => {
     const zones = ["local.azs[0]", "local.azs[1]"].map((zone, i) =>
       web({ availability_zone: zone }, "w" + i),
@@ -205,6 +246,28 @@ describe("region of a plan", () => {
   it("warns when the provider region cannot be read", () => {
     for (const references of [["local.region"], ["var.region"], ["var.a", "var.b"]])
       expect(plan([db], configured({ references })).parse_warnings).toEqual([UNREAD_REGION]);
+  });
+
+  it("does not read a module provider's variable from the root", () => {
+    const module = {
+      "module.app:aws": {
+        name: "aws",
+        module_address: "module.app",
+        expressions: { region: { references: ["var.region"] } },
+      },
+    };
+    const used = {
+      variables: { region: { value: "us-east-1" } },
+      configuration: {
+        ...configured({ constant_value: "us-east-1" }, module).configuration,
+        root_module: {
+          module_calls: {
+            app: { module: { resources: [{ provider_config_key: "module.app:aws" }] } },
+          },
+        },
+      },
+    };
+    expect(plan([db], used).parse_warnings).toEqual([UNREAD_REGIONS]);
   });
 
   it("warns when resources are in more than one region", () => {
@@ -474,10 +537,10 @@ describe("GKE nodes across an inventory", () => {
     ).toBeUndefined();
     expect(read([entry("google_container_cluster", held)]).inline_node_pools).toBe(true);
     // A pool of another cluster, or under another name, does not account for it.
-    for (const other of [{ cluster: "d" }, { name: "extra" }])
+    for (const other of [{ cluster: "d" }, { name: "extra" }, { project: "p1" }])
       expect(
         read([
-          entry("google_container_cluster", held),
+          entry("google_container_cluster", { ...held, project: "p2" }),
           entry("google_container_node_pool", { ...own, ...other }),
         ]).inline_node_pools,
       ).toBe(true);

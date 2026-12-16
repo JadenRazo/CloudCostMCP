@@ -71,13 +71,19 @@ type Json = Record<string, unknown>;
 const object = (value: unknown): Json =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
 
-/** The region in one provider_config entry: a constant, or one root variable. */
+/**
+ * The region in one provider_config entry: a constant, or one root variable. A
+ * variable in a module's own entry is the module's, and its value is not here.
+ */
 function configuredRegion(plan: TerraformPlan, entry: Json, provider: CloudProvider) {
   const written = object(entry.expressions).region;
   if (written === undefined) return { unreadable: false };
   const { constant_value: constant, references } = object(written);
   const variable =
-    Array.isArray(references) && references.length === 1 && typeof references[0] === "string"
+    entry.module_address === undefined &&
+    Array.isArray(references) &&
+    references.length === 1 &&
+    typeof references[0] === "string"
       ? /^var\.([\w-]+)$/.exec(references[0])?.[1]
       : undefined;
   const value = constant ?? (variable ? object(object(plan.variables)[variable]).value : undefined);

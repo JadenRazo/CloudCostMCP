@@ -14,6 +14,9 @@ export const UNREAD_REGION =
 /** Kept when the caller passes a region: one region may not fit every resource. */
 export const UNREAD_REGIONS =
   "More than one region may be in use and not every one could be read. Every resource is priced in one region. Write each region as a literal or supply its variable.";
+/** Cleared only by passing the region the resources declare. */
+export const unreadBeside = (region: string) =>
+  `The provider region could not be read, and resources declare ${region}. Pass ${region} if every resource is there, or supply the provider region.`;
 export const SEVERAL_REGIONS =
   "Resources declare more than one region. Every resource is priced in one region, so estimate each region on its own.";
 
@@ -21,6 +24,8 @@ export const SEVERAL_REGIONS =
 export interface ProviderRegion {
   declared?: string;
   unreadable: boolean;
+  /** The expression that could not be read. The same one on a resource is the same region. */
+  written?: string;
 }
 
 /** What resources say about where they are. */
@@ -143,27 +148,35 @@ export function chooseRegion(
 ): string {
   const named = [...(evidence.named[provider] ?? [])];
   const region = configured.declared ?? (named.length === 1 ? named[0] : REGION_DEFAULTS[provider]);
-  const unread = configured.declared ? [] : [...(evidence.unreadable[provider] ?? [])];
+  const unread = [...(evidence.unreadable[provider] ?? [])];
   const places = unread.filter((place) => place !== UNREAD_ZONE);
+  // Every region in use as far as it was written, read or not.
+  const known = new Set([...named, ...(configured.declared ? [configured.declared] : [])]);
+  const written = new Set([...places, ...(configured.written ? [configured.written] : [])]);
   const unreadSeveral =
     evidence.unreadableAlias.has(provider) ||
     places.some((place) => PER_INSTANCE.test(place)) ||
-    (places.length > 0 && places.length + named.length > 1);
+    (places.length > 0 && written.size + known.size > 1);
   const unreadOne =
     configured.unreadable ||
-    unread.length > 0 ||
-    (!configured.declared && named.length === 0 && evidence.referenced.has(provider));
+    (!configured.declared &&
+      (unread.length > 0 || (named.length === 0 && evidence.referenced.has(provider))));
   if (unreadSeveral) warnings.push(UNREAD_REGIONS);
+  else if (configured.unreadable && named.length === 1) warnings.push(unreadBeside(named[0]));
   else if (unreadOne) warnings.push(UNREAD_REGION);
   if (named.some((name) => name !== region)) warnings.push(SEVERAL_REGIONS);
   return region;
 }
 
-/** Drops the unread-region warning once the caller has passed the region. */
+/** Drops the unread-region warning that the region the caller passed settles. */
 export function forRegion(inventory: ResourceInventory, region?: string): ResourceInventory {
   if (!region) return inventory;
+  const settled = [
+    UNREAD_REGION,
+    unreadBeside(regionOf(inventory.provider, "region", region) ?? region),
+  ];
   return {
     ...inventory,
-    parse_warnings: inventory.parse_warnings.filter((warning) => warning !== UNREAD_REGION),
+    parse_warnings: inventory.parse_warnings.filter((warning) => !settled.includes(warning)),
   };
 }

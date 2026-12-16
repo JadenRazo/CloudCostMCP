@@ -62,7 +62,7 @@ function blockRegion(
     return { declared: resolved, unreadable: false };
   }
 
-  return { unreadable: true };
+  return { unreadable: true, ...(typeof resolved === "string" ? { written: resolved } : {}) };
 }
 
 /**
