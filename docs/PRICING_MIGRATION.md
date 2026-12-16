@@ -116,8 +116,8 @@ Checked on 2026-12-15 on Linux x64, from `npm ci` against the lockfile. The test
 | npm ci | passed |
 | npm run check | passed |
 | npm run build | passed |
-| npm test | 64 files and 1169 tests passed |
-| npm run test:coverage | passed: statements 89.9%, branches 81.79%, functions 92.49%, lines 90.88% |
+| npm test | 64 files and 1170 tests passed |
+| npm run test:coverage | passed: statements 89.9%, branches 81.8%, functions 92.49%, lines 90.88% |
 | npm run verify:package | passed: 27 files reviewed |
 
 `npm run verify:package` packs the archive, scans every file in it, installs it into an empty project and there runs `cloudcost --help`, `cloudcost-mcp`, `npm exec --offline -- cloudcost --help` and an MCP SDK session that initializes, lists the 12 tools and calls one. The test suite also feeds the scanner seeded bad archives (an unapproved file, rate tables in a bundle or a document, a key-like string, a changed mapping, a symlink, a second shebang, a changed command name) and requires each to be refused.
@@ -139,7 +139,7 @@ A second live check priced one RDS database at a time in us-east-1, again record
 
 The first live check was repeated three times after these fixes. AWS priced 7 of 7 each time. In one Azure run a single request failed in transit; nothing is retried, so the load balancer was left unpriced (5 of 7, exit 2), and the next run priced it.
 
-On Node 22.23.1, npm ci, npm run check, npm run build and npm test (64 files, 1169 tests) also passed. `npm run verify:package` first failed there: npm 10 runs the build while packing and prints it ahead of its own report, which the script tried to read as JSON. The script now finds the archive in the directory it packed into, and passes on Node 22.23.1 and 24.15.0 (27 files reviewed). Coverage was run on Node 24.15.0 only.
+On Node 22.23.1, npm ci, npm run check, npm run build and npm test also passed on the commit before the last test was added (64 files, 1169 tests). `npm run verify:package` first failed there: npm 10 runs the build while packing and prints it ahead of its own report, which the script tried to read as JSON. The script now finds the archive in the directory it packed into, and passes on Node 22.23.1 and 24.15.0 (27 files reviewed). Coverage was run on Node 24.15.0 only.
 
 GitHub CI runs lint, the format check, coverage, the package check and the build on Node 20, 22 and 24.15.0 for each pull request and for main. Node 20 was tested there only.
 
