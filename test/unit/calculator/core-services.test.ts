@@ -180,6 +180,26 @@ describe("compute", () => {
   });
 });
 
+describe("compute tenancy", () => {
+  const rows = [rate("aws", "compute", "t3.large", 5)];
+
+  it("prices default tenancy and leaves dedicated tenancy unpriced", async () => {
+    const shared = await price(
+      rated(rows),
+      resource("aws_instance", { instance_type: "t3.large", tenancy: "default" }),
+    );
+    expect(shared.estimate.monthly_cost).toBe(3650);
+    for (const tenancy of ["dedicated", "host", "${var.tenancy}"]) {
+      const result = await price(
+        rated(rows),
+        resource("aws_instance", { instance_type: "t3.large", tenancy }),
+      );
+      expect(result.estimate).toBeUndefined();
+      expect(result.missing).toBe("Dedicated tenancy is not priced. Only default tenancy is.");
+    }
+  });
+});
+
 describe("database", () => {
   const rows = [
     rate("aws", "database", "db.r5.large", 8, "mysql"),
@@ -350,10 +370,22 @@ describe("storage", () => {
         monthly_cost: 10,
       },
     ]);
-    const unsized = await price(rated(rows), resource("aws_ebs_volume", {}));
+    const unsized = await price(rated(rows), resource("aws_ebs_volume", { storage_type: "gp3" }));
     expect(unsized.estimate.monthly_cost).toBe(4);
     expect(unsized.estimate.notes).toEqual([
       "No storage size specified; defaulting to 8 GB for block volume",
+    ]);
+  });
+
+  it("prices an EBS volume of undeclared type as gp2, the provider default, and says so", async () => {
+    const untyped = resource("aws_ebs_volume", { storage_size_gb: 20 });
+    const unrated = await price(rated(rows), untyped);
+    expect(unrated.estimate).toBeUndefined();
+    expect(unrated.missing).toMatch(/^Supply aws\/us-east-1\/storage\/gp2\/ in /);
+    const { estimate } = await price(rated([...rows, rate("aws", "storage", "gp2", 2)]), untyped);
+    expect(estimate.monthly_cost).toBe(40);
+    expect(estimate.notes).toEqual([
+      "No volume type declared; priced as gp2, from the provider default gp2",
     ]);
   });
 
@@ -469,6 +501,24 @@ describe("network", () => {
     expect(nlb.estimate.monthly_cost).toBe(182.5);
     const gwlb = await price(rated(rows), resource("aws_lb", { load_balancer_type: "gateway" }));
     expect(gwlb.missing).toMatch(/^Supply aws\/us-east-1\/load-balancer\/gateway\/ in /);
+  });
+
+  it("does not price a load balancer of unread type as an application one", async () => {
+    const azure = [...rows, rate("azure", "load-balancer", "application", 2)];
+    const gateway = await price(rated(azure), resource("azurerm_application_gateway", {}));
+    expect(gateway.estimate.monthly_cost).toBe(1460);
+    for (const type of ["azurerm_lb", "google_compute_forwarding_rule"]) {
+      const result = await price(
+        rated([...azure, rate("gcp", "load-balancer", "application", 2)]),
+        resource(type, {}),
+      );
+      expect(result.estimate).toBeUndefined();
+      expect(result.missing).toBe(
+        "This load balancer's type cannot be read. It is not priced as an application load balancer.",
+      );
+    }
+    const unread = await price(rated(rows), resource("aws_lb", { load_balancer_type: "" }));
+    expect(unread.missing).toBe("Cannot read the load balancer type.");
   });
 });
 

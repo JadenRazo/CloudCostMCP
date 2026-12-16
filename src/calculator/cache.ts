@@ -136,7 +136,10 @@ export function calculateGcpRedisCost(
   const tier = (resource.attributes.tier ?? "BASIC").toLowerCase();
   const memorySizeGb = (resource.attributes.memory_size as number | undefined) ?? 1;
 
-  const normalizedTier = tier === "standard_ha" || tier === "standard" ? "standard_ha" : "basic";
+  // A declared tier is BASIC or STANDARD_HA. Other text is not priced as basic.
+  if (tier !== "basic" && tier !== "standard_ha")
+    throw new Unavailable("Cannot read the Memorystore tier. Set BASIC or STANDARD_HA.");
+  const normalizedTier = tier;
   const pricePerGbHour = component("GCP_REDIS_PRICES:" + normalizedTier);
 
   const totalMonthly = pricePerGbHour * memorySizeGb * MONTHLY_HOURS;

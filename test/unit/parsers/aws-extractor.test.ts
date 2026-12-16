@@ -9,6 +9,16 @@ describe("awsExtractors", () => {
   // -----------------------------------------------------------------------
   // aws_instance (EC2)
   // -----------------------------------------------------------------------
+  describe("aws_instance tenancy", () => {
+    it("keeps the declared tenancy", () => {
+      const extract = awsExtractors["aws_instance"];
+      expect(extract({ instance_type: "t3.large", tenancy: "dedicated" }).tenancy).toBe(
+        "dedicated",
+      );
+      expect(extract({ instance_type: "t3.large" }).tenancy).toBeUndefined();
+    });
+  });
+
   describe("aws_instance", () => {
     const extract = awsExtractors["aws_instance"];
 
@@ -173,7 +183,7 @@ describe("awsExtractors", () => {
   describe("aws_s3_bucket", () => {
     const extract = awsExtractors["aws_s3_bucket"];
 
-    it("should extract storage class from lifecycle transition", () => {
+    it("does not read a lifecycle transition's class as the bucket's storage class", () => {
       const block = {
         bucket: "my-app-data",
         lifecycle_rule: [
@@ -183,7 +193,7 @@ describe("awsExtractors", () => {
         ],
       };
       const attrs = extract(block);
-      expect(attrs.storage_type).toBe("GLACIER");
+      expect(attrs.storage_type).toBeUndefined();
       expect(attrs.bucket).toBe("my-app-data");
     });
 
@@ -502,6 +512,13 @@ describe("awsExtractors", () => {
       expect(attrs.architecture).toBeUndefined();
     });
 
+    it("keeps architectures as written when it is not a list of strings", () => {
+      expect(extract({ architectures: "${var.arch}" })).toEqual({ architectures: "${var.arch}" });
+      expect(extract({ architectures: [1] }).architectures).toEqual([1]);
+      expect(extract({ architectures: ["arm64"] })).not.toHaveProperty("architectures");
+      expect(extract({ architectures: [] })).not.toHaveProperty("architectures");
+    });
+
     it("should handle memory_size of zero", () => {
       const block = { memory_size: 0 };
       const attrs = extract(block);
@@ -543,6 +560,27 @@ describe("awsExtractors", () => {
       const attrs = extract(block);
       expect(attrs.read_capacity).toBe(0);
       expect(attrs.write_capacity).toBe(0);
+    });
+
+    it("records indexes, replicas and the table class as plain facts", () => {
+      const attrs = extract({
+        billing_mode: "PROVISIONED",
+        global_secondary_index: [{ name: "by_user" }, { name: "by_date" }],
+        replica: [{ region_name: "us-west-2" }],
+        table_class: "STANDARD_INFREQUENT_ACCESS",
+      });
+      expect(attrs).toMatchObject({
+        global_secondary_index_count: 2,
+        replica_count: 1,
+        table_class: "STANDARD_INFREQUENT_ACCESS",
+      });
+      // A block written as one object is one block.
+      const single = extract({ global_secondary_index: { name: "by_user" } });
+      expect(single.global_secondary_index_count).toBe(1);
+      const plain = extract({ billing_mode: "PAY_PER_REQUEST" });
+      expect(plain).not.toHaveProperty("global_secondary_index_count");
+      expect(plain).not.toHaveProperty("replica_count");
+      expect(plain).not.toHaveProperty("table_class");
     });
 
     it("should return empty for empty block", () => {
@@ -732,10 +770,11 @@ describe("awsExtractors", () => {
       expect(attrs.api_type).toBe("HTTP");
     });
 
-    it("should default to HTTP for unknown protocol types", () => {
+    it("should keep an unknown protocol type as declared", () => {
       const block = { protocol_type: "GRPC" };
       const attrs = extract(block);
-      expect(attrs.api_type).toBe("HTTP");
+      expect(attrs.api_type).toBe("GRPC");
+      expect(extract({ protocol_type: "${var.protocol}" }).api_type).toBe("${VAR.PROTOCOL}");
     });
   });
 

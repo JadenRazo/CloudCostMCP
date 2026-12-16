@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { azureExtractors } from "../../../src/parsers/extractors/azure-extractor.js";
+import { unreadableKeys } from "../../../src/parsers/extractors/helpers.js";
 
 // ---------------------------------------------------------------------------
 // Azure Extractor Tests
@@ -282,6 +283,14 @@ describe("azureExtractors", () => {
       expect(attrs.capabilities).toBeUndefined();
     });
 
+    it("should count the geo_location blocks", () => {
+      const attrs = extract({ geo_location: [{ location: "eastus" }, { location: "westus" }] });
+      expect(attrs.geo_location_count).toBe(2);
+      // A block written as one object is one block.
+      expect(extract({ geo_location: { location: "eastus" } }).geo_location_count).toBe(1);
+      expect(extract({ offer_type: "Standard" })).not.toHaveProperty("geo_location_count");
+    });
+
     it("should return empty for empty block", () => {
       expect(Object.keys(extract({})).length).toBe(0);
     });
@@ -323,6 +332,14 @@ describe("azureExtractors", () => {
       const attrs = extract({});
       expect(attrs.sku_tier).toBeUndefined();
       expect(attrs.sku_size).toBeUndefined();
+    });
+
+    it("should extract the sku block capacity as the instance count", () => {
+      expect(extract({ sku: [{ tier: "Standard", size: "S1", capacity: 3 }] }).capacity).toBe(3);
+      expect(extract({ sku: [{ size: "S1" }] })).not.toHaveProperty("capacity");
+      // Written but unreadable: reported by the parser, never replaced by a default.
+      const unread = extract({ sku: [{ size: "S1", capacity: "${var.workers}" }] });
+      expect(unreadableKeys(unread)).toEqual(["capacity"]);
     });
   });
 

@@ -1,4 +1,4 @@
-import { component } from "../pricing/policy.js";
+import { component, Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -8,7 +8,6 @@ import type { CostEstimate, CostLineItem } from "../types/pricing.js";
 // Default usage assumptions
 // ---------------------------------------------------------------------------
 
-const DEFAULT_INSTANCE_TYPE = "t3.medium.search";
 const DEFAULT_INSTANCE_COUNT = 1;
 const DEFAULT_VOLUME_SIZE_GB = 10;
 
@@ -38,7 +37,7 @@ export function calculateSearchCost(
   const notes: string[] = [];
   const breakdown: CostLineItem[] = [];
 
-  const instanceType = resource.attributes.instance_type ?? DEFAULT_INSTANCE_TYPE;
+  const instanceType = resource.attributes.instance_type;
   const instanceCount =
     (resource.attributes.instance_count as number | undefined) ?? DEFAULT_INSTANCE_COUNT;
   const volumeSizeGb =
@@ -50,6 +49,9 @@ export function calculateSearchCost(
   let totalMonthly = 0;
 
   if (targetProvider === "aws") {
+    // Instance types are not priced alike, so none is assumed.
+    if (!instanceType)
+      throw new Unavailable("Declare the OpenSearch instance type. None is assumed.");
     // Instance cost
     const hourlyRate = component("AWS_OPENSEARCH_HOURLY_RATES:" + instanceType);
     const instanceMonthlyCost = instanceCount * hourlyRate * MONTHLY_HOURS;
@@ -67,6 +69,9 @@ export function calculateSearchCost(
     // EBS storage cost
     if (volumeSizeGb > 0) {
       const storageType = (resource.attributes.volume_type as string | undefined) ?? "gp3";
+      // Only gp2 and gp3 have rates here. Another type is not priced as gp3.
+      if (storageType !== "gp2" && storageType !== "gp3")
+        throw new Unavailable("This OpenSearch volume type is not priced. Only gp2 and gp3 are.");
       const storageRate =
         storageType === "gp2"
           ? component("AWS_OPENSEARCH_EBS_GP2_PER_GB")

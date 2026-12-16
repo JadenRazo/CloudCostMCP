@@ -78,6 +78,10 @@ export const azureExtractors: Record<string, AttributeExtractor> = {
         .filter((n): n is string => n !== undefined);
       if (capNames.length > 0) attrs.capabilities = capNames;
     }
+    // Each region is billed. A block written as one object counts as one.
+    const regions = block["geo_location"];
+    if (regions !== undefined)
+      attrs.geo_location_count = Array.isArray(regions) ? regions.length : 1;
     return attrs;
   },
 
@@ -86,6 +90,7 @@ export const azureExtractors: Record<string, AttributeExtractor> = {
     const skuBlock = firstBlock(block, "sku");
     if (str(skuBlock["tier"])) attrs.sku_tier = str(skuBlock["tier"]);
     if (str(skuBlock["size"])) attrs.sku_size = str(skuBlock["size"]);
+    if (skuBlock["capacity"] !== undefined) attrs.capacity = num(skuBlock["capacity"]);
     // newer azurerm provider uses sku_name directly
     if (str(block["sku_name"])) attrs.sku = str(block["sku_name"]);
     return attrs;

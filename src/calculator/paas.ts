@@ -1,4 +1,4 @@
-import { component } from "../pricing/policy.js";
+import { component, Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -37,25 +37,33 @@ export function calculateAppServicePlanCost(
     lookupKey = skuSize;
   }
 
+  // Each instance of the plan is billed. Undeclared is one.
+  const instances: unknown = resource.attributes.capacity ?? 1;
+  if (typeof instances !== "number" || !Number.isInteger(instances) || instances < 1)
+    throw new Unavailable(
+      "Cannot read the App Service plan instance count. Set a whole number of 1 or more.",
+    );
+
   const hourlyPrice = component("APP_SERVICE_PRICES:" + (lookupKey || skuTier));
   let totalMonthly = 0;
   const pricingSource = "local" as const;
 
-  totalMonthly = hourlyPrice * MONTHLY_HOURS;
+  totalMonthly = hourlyPrice * MONTHLY_HOURS * instances;
 
   if (totalMonthly === 0) {
     notes.push(`App Service Plan ${skuName || skuSize || skuTier} is on the free tier ($0/month)`);
   } else {
     breakdown.push({
-      description: `App Service Plan ${skuName || skuSize || skuTier} (${MONTHLY_HOURS}h/month)`,
+      description: `App Service Plan ${skuName || skuSize || skuTier} x${instances} (${MONTHLY_HOURS}h/month)`,
       unit: "Hrs",
-      quantity: MONTHLY_HOURS,
+      quantity: MONTHLY_HOURS * instances,
       unit_price: hourlyPrice,
       monthly_cost: totalMonthly,
     });
   }
 
   notes.push(`Azure App Service Plan: SKU ${skuName || `${skuTier} ${skuSize}`}`);
+  notes.push(`${instances} instance${instances === 1 ? "" : "s"} priced`);
 
   return makeCostEstimate({
     resource,
@@ -95,6 +103,13 @@ export function calculateCosmosDbCost(
   const isServerless = capabilities?.includes("EnableServerless") || offerType === "serverless";
 
   const throughput = resource.attributes.throughput as number | undefined;
+
+  // Each region is billed, and more than one is not modeled.
+  const regions: unknown = resource.attributes.geo_location_count;
+  if (regions !== undefined && (typeof regions !== "number" || regions > 1))
+    throw new Unavailable(
+      "Cosmos DB in more than one region is not priced. Only one geo_location is.",
+    );
 
   let totalMonthly = 0;
   const pricingSource = "local" as const;

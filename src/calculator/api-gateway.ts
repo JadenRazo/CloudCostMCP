@@ -1,4 +1,4 @@
-import { component } from "../pricing/policy.js";
+import { component, Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -56,6 +56,10 @@ export function calculateApiGatewayCost(
 
   if (targetProvider === "aws") {
     const apiType = ((resource.attributes.api_type as string | undefined) ?? "REST").toUpperCase();
+    // A v2 API is HTTP or WEBSOCKET. Other text, such as an unresolved variable,
+    // is not priced as either.
+    if (resource.type === "aws_apigatewayv2_api" && apiType !== "HTTP" && apiType !== "WEBSOCKET")
+      throw new Unavailable("Cannot read the API protocol type. Set HTTP or WEBSOCKET.");
 
     if (apiType === "WEBSOCKET") {
       // WebSocket API
