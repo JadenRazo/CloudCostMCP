@@ -16,6 +16,8 @@ Not released. 2.0.0 is on main and is not published; the rights questions in doc
 - A size, count or flag that is written but cannot be read, such as a Terraform variable with no value, a local, an expression or a CloudFormation reference, leaves its resource unpriced with a parser warning. It was dropped, and the default that took its place was reported as a complete price: a database with `multi_az = var.ha` was priced Single-AZ.
 - A Cloud SQL instance with regional availability is left unpriced, where it was priced as a zonal one. An ElastiCache node with no declared node type is left unpriced, where it was priced as cache.t3.micro.
 - A whole-value ARM parameter reference is resolved for a disk size, a server storage size and a node count.
+- An EKS node group or a GKE node pool is priced as its declared node count. It was priced as one node whatever the count. With no count and no autoscaling minimum it is left unpriced. GKE counts nodes per zone, so a GKE count is priced only where the zones can be read, and a GKE cluster whose default node pool is removed no longer prices that pool.
+- A load balancer type declared in CloudFormation or Pulumi is used. It was stored under a name the calculator did not read, so a network load balancer was priced as an application one.
 - A live lookup that finds or covers nothing names the rates-file row that would replace it.
 - An Azure egress answer with a duplicated tier, or with only the free allowance, leaves egress unpriced.
 - `CLOUDCOST_OFFLINE` also accepts on and off, and a value it does not understand, blank space included, keeps the process offline with a warning.
