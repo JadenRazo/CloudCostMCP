@@ -441,7 +441,7 @@ it("routes service calculators through exact regional component rows", () =>
           type === "azurerm_app_service_plan"
             ? { sku: "basic" }
             : type === "aws_db_instance"
-              ? { instance_class: "db.t3.micro" }
+              ? { instance_class: "db.t3.micro", engine: "mysql" }
               : {},
       }));
       const result = await new CostEngine(make(rows), DEFAULT_CONFIG).calculateBreakdown(

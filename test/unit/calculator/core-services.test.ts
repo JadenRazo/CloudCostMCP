@@ -204,15 +204,12 @@ describe("database", () => {
       },
     ]);
     expect((await price(rated(rows), db({ engine: "postgres" }))).estimate.monthly_cost).toBe(2920);
-    // No engine declared: MySQL, and the result says so.
-    const assumed = await price(rated(rows), db({}));
-    expect(assumed.estimate.monthly_cost).toBe(5840);
-    expect(assumed.estimate.notes).toContain("No database engine declared; MySQL assumed");
-    expect(mysql.estimate.notes).not.toContain("No database engine declared; MySQL assumed");
-    // An empty engine is an undeclared one, priced and described the same way.
-    const empty = await price(rated(rows), db({ engine: " " }));
-    expect(empty.estimate.monthly_cost).toBe(5840);
-    expect(empty.estimate.notes).toContain("No database engine declared; MySQL assumed");
+    // No engine declared, as on a replica or a restored database: not guessed.
+    for (const attributes of [{}, { engine: " " }, { engine: "" }]) {
+      const undeclared = await price(rated(rows), db(attributes));
+      expect(undeclared.missing).toBe("Declare the database engine. None is assumed.");
+      expect(undeclared.breakdown.coverage?.complete).toBe(false);
+    }
     const other = await price(rated(rows), db({ engine: "oracle-ee" }));
     expect(other.missing).toMatch(/^Supply aws\/us-east-1\/database\/db\.r5\.large\/oracle-ee in /);
   });
@@ -281,6 +278,14 @@ describe("database", () => {
       db({ engine: "mysql", storage_size_gb: 10, storage_type: "st1" }),
     );
     expect(unpriced.missing).toMatch(/^Supply aws\/us-east-1\/storage\/st1\/ in /);
+  });
+
+  it("takes the engine from a resource type that names it", async () => {
+    const { estimate } = await price(
+      rated([rate("azure", "database", "Standard_D2s_v3", 2, "postgres")]),
+      resource("azurerm_postgresql_flexible_server", { instance_type: "Standard_D2s_v3" }),
+    );
+    expect(estimate.monthly_cost).toBe(1460);
   });
 
   it("does not price a database without an instance class", async () => {

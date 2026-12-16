@@ -8,6 +8,13 @@ import { mapStorageType } from "../mapping/storage-mapper.js";
 import { logger } from "../logger.js";
 import { Unavailable } from "../pricing/policy.js";
 
+// Resource types that name their engine.
+const IMPLIED_ENGINE: Record<string, string> = {
+  azurerm_postgresql_flexible_server: "postgres",
+  azurerm_mysql_flexible_server: "mysql",
+  azurerm_mssql_database: "mssql",
+};
+
 /**
  * Reads multi_az as written. A what-if change or a parser can leave text here,
  * and text must not turn Multi-AZ on merely by being non-empty.
@@ -65,11 +72,13 @@ export async function calculateDatabaseCost(
     (resource.attributes.allocated_storage as number | undefined) ??
     resource.attributes.storage_size_gb ??
     0;
-  // An empty engine is an undeclared one.
-  const declaredEngine =
-    typeof resource.attributes.engine === "string" ? resource.attributes.engine.trim() : "";
-  const engine = declaredEngine || "MySQL";
-  if (!declaredEngine) notes.push("No database engine declared; MySQL assumed");
+  // The engine is declared, or the resource type implies it. It is never
+  // guessed: a replica or a restored database takes its engine from a source
+  // this tool cannot see, and engines are not priced alike.
+  const engine =
+    (typeof resource.attributes.engine === "string" ? resource.attributes.engine.trim() : "") ||
+    IMPLIED_ENGINE[resource.type] ||
+    "";
 
   // Map instance class to target provider equivalent.
   // Strip the "db." prefix for AWS classes before feeding into the generic
@@ -115,6 +124,9 @@ export async function calculateDatabaseCost(
       `No DB instance mapping found for ${sourceInstanceClass} (${resource.provider} -> ${targetProvider}); using source class`,
     );
   }
+
+  if (!engine && effectiveInstance)
+    throw new Unavailable("Declare the database engine. None is assumed.");
 
   // Fetch DB price.
   const dbPrice = await pricingEngine
