@@ -248,7 +248,7 @@ export function extractResources(
       // Determine region: resource-level > provider default > hard default
       noteAlias(provider, block["provider"], regions);
       const region =
-        noteRegion(provider, block, regions) ??
+        noteRegion(provider, block, regions, rawBlock) ??
         defaultRegions[provider] ??
         REGION_DEFAULTS[provider];
 

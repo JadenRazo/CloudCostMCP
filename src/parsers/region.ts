@@ -28,10 +28,19 @@ export interface ProviderRegion {
   written?: string;
 }
 
+/** A module call, as far as it takes to tell where an expression was written. */
+export interface ModuleCall {
+  /** The names of the calls from the root, as in "/app/db". */
+  path: string;
+  /** The inputs as the caller wrote them. */
+  inputs: Record<string, unknown>;
+  caller?: ModuleCall;
+}
+
 /** What resources say about where they are. */
 export interface RegionEvidence {
   named: Partial<Record<CloudProvider, Set<string>>>;
-  /** Places written but not resolved, such as an unset variable or a local. */
+  /** Places written but not resolved, such as an unset variable or a local, with their module. */
   unreadable: Partial<Record<CloudProvider, Set<string>>>;
   /** Took the place from another resource, which may itself name it. */
   referenced: Set<CloudProvider>;
@@ -39,6 +48,8 @@ export interface RegionEvidence {
   unreadableAlias: Set<CloudProvider>;
   /** Regions of aliased provider configurations, keyed as in "aws.west". */
   aliases: Map<string, ProviderRegion>;
+  /** The module being read. Undefined in the root module. */
+  module?: ModuleCall;
 }
 
 export function regionEvidence(aliases = new Map<string, ProviderRegion>()): RegionEvidence {
@@ -90,11 +101,30 @@ export function regionOf(provider: CloudProvider, key: string, place: string): s
   }
 }
 
-/** Records where a resource says it is, and returns its region when that can be read. */
+const WHOLE_VARIABLE = /^\$\{var\.([^}]+)\}$/;
+
+/**
+ * Names an unread place by the module that wrote its expression. One local name
+ * in two modules is two places. A module input is the place its caller wrote.
+ */
+function writtenIn(module: ModuleCall | undefined, written: unknown, place: string): string {
+  for (let call = module; call; call = call.caller) {
+    const input = typeof written === "string" ? WHOLE_VARIABLE.exec(written)?.[1] : undefined;
+    if (input === undefined || !Object.hasOwn(call.inputs, input)) return `${call.path}:${place}`;
+    written = call.inputs[input];
+  }
+  return place;
+}
+
+/**
+ * Records where a resource says it is, and returns its region when that can be
+ * read. `written` holds the values before variables were substituted.
+ */
 export function noteRegion(
   provider: CloudProvider,
   values: Record<string, unknown>,
   evidence: RegionEvidence,
+  written: Record<string, unknown> = values,
 ): string | undefined {
   const unresolved: string[] = [];
   for (const key of PLACE_KEYS[provider]) {
@@ -108,7 +138,10 @@ export function noteRegion(
     // A template expression. Other text is a literal that names no one region.
     if (!place.includes("${") && !place.startsWith("[")) continue;
     if (REFERENCE.test(place)) evidence.referenced.add(provider);
-    else unresolved.push(ZONE_KEYS.has(key) ? UNREAD_ZONE : place);
+    else
+      unresolved.push(
+        ZONE_KEYS.has(key) ? UNREAD_ZONE : writtenIn(evidence.module, written[key], place),
+      );
   }
   for (const place of unresolved) (evidence.unreadable[provider] ??= new Set()).add(place);
   return undefined;

@@ -523,7 +523,14 @@ export async function resolveModules(
       warnings,
       depth,
       boundary,
-      regions,
+      {
+        ...regions,
+        module: {
+          path: `${regions.module?.path ?? ""}/${moduleName}`,
+          inputs: rawInputs,
+          caller: regions.module,
+        },
+      },
     );
 
     allResources.push(...prefixResources(childResources, moduleName));

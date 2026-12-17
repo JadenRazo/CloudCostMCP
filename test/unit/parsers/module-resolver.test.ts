@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { resolveModules } from "../../../src/parsers/module-resolver.js";
 import { parseTerraform } from "../../../src/parsers/index.js";
-import { SEVERAL_REGIONS } from "../../../src/parsers/region.js";
+import {
+  SEVERAL_REGIONS,
+  UNREAD_REGION,
+  UNREAD_REGIONS,
+  forRegion,
+} from "../../../src/parsers/region.js";
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -371,6 +376,48 @@ describe("a module with its own provider block", () => {
     const other = await root('provider "aws" {\n  region = "us-east-1"\n}\n');
     expect(other.region).toBe("us-east-1");
     expect(other.parse_warnings).toEqual([SEVERAL_REGIONS]);
+  });
+});
+
+describe("an unread region written in a module", () => {
+  const call = (name: string, source: string, location: string) =>
+    `module "${name}" {\n  source   = "../${source}"\n  location = ${location}\n}\n`;
+  const root = (content: string) =>
+    parseTerraform([{ path: "main.tf", content }], undefined, PARENT_DIR);
+
+  it("is not the region of the same expression in another module or the root", async () => {
+    const twice =
+      call("primary", "local-region", '"westeurope"') + call("dr", "local-region", '"northeurope"');
+    const beside =
+      'locals {\n  location = "westeurope"\n}\n' +
+      'resource "azurerm_managed_disk" "root" {\n  location = local.location\n}\n' +
+      call("dr", "local-region", '"northeurope"');
+    for (const content of [twice, beside]) {
+      const inventory = await root(content);
+      expect(inventory.resources).toHaveLength(2);
+      expect(inventory.parse_warnings).toEqual([UNREAD_REGIONS]);
+      expect(forRegion(inventory, "westeurope").parse_warnings).toEqual([UNREAD_REGIONS]);
+    }
+  });
+
+  it("is settled by passing a region when one module uses it", async () => {
+    const inventory = await root(call("site", "local-region", '"westeurope"'));
+    expect(inventory.parse_warnings).toEqual([UNREAD_REGION]);
+    expect(forRegion(inventory, "westeurope").parse_warnings).toEqual([]);
+  });
+
+  it("is the caller's region when it arrives as an input, at any depth", async () => {
+    const unset = 'variable "location" {}\nvariable "dr" {}\n';
+    const same = await root(
+      unset + call("a", "input-region", "var.location") + call("b", "input-region", "var.location"),
+    );
+    expect(same.resources).toHaveLength(4);
+    expect(same.parse_warnings).toEqual([UNREAD_REGION]);
+    expect(forRegion(same, "westeurope").parse_warnings).toEqual([]);
+    const two = await root(
+      unset + call("a", "input-region", "var.location") + call("b", "input-region", "var.dr"),
+    );
+    expect(two.parse_warnings).toEqual([UNREAD_REGIONS]);
   });
 });
 
