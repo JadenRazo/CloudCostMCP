@@ -2,7 +2,7 @@
 
 CloudCostMCP ships a GitHub Actions composite action that runs a cost comparison on the Terraform changed in a pull request. This page describes the 2.x action. Read [migration](PRICING_MIGRATION.md) and [pricing policy](PRICING_POLICY.md) first.
 
-The action installs one exact published version of the package, named by its `version` input. The default is 2.0.0, which is not published yet. Before installing, the action asks the npm registry for that exact version and stops with "is not published on the npm registry" when it is absent. It never installs a range, a tag or a different release, because 1.x and 2.x price differently. Until 2.0.0 is released the default fails on purpose.
+The action installs one exact published version of the package, named by its `version` input. The default is 2.0.0. Before installing, the action asks the npm registry for that exact version and stops with "is not published on the npm registry" when it is absent. It never installs a range, a tag or a different release, because 1.x and 2.x price differently.
 
 ## Minimal workflow
 

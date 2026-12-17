@@ -1,8 +1,25 @@
-# Unreleased major migration
+# Changelog
 
-Provider snapshots, history and fixed prices removed. Unknown totals become null, CLI partial results exit 2, and incomplete budget checks block. See docs/PRICING_MIGRATION.md.
+All notable changes to this project will be documented in this file.
 
-Not released. 2.0.0 is on main and is not published; the rights questions in docs/PRICING_POLICY.md are unresolved.
+The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
+
+## [2.0.0] - 2026-12-17
+
+Breaking. Provider price snapshots, price history and fixed prices are removed. Unknown totals are null, a partial CLI result exits 2, and an incomplete budget check blocks. See docs/PRICING_MIGRATION.md before upgrading.
+
+The rights questions in docs/PRICING_POLICY.md are open and this release does not settle them. The changes made to the 1.x price refresh after 1.2.3 are recorded on the release/1.x branch. They do not apply here, because the refresh is removed.
+
+### Security
+
+- Patch the high zod and body-parser advisories and the critical cross-spawn
+  advisory in production dependencies (zod 4.6.7, body-parser 2.4.0,
+  cross-spawn 7.1.2), with the moderate transitive hono, @hono/node-server,
+  fast-uri, ip-address and qs fixes. Raise the zod floor to ^4.6.6 and the
+  matching override floors so a regenerated lockfile cannot resolve back into
+  a vulnerable range. Updated dev tooling also clears a high vite advisory.
+
+### Changed
 
 - Prices come from your own `CLOUDCOST_RATES_FILE`, from live lookups you allow with `CLOUDCOST_LIVE`, or both. Nothing is bundled and nothing is requested by default.
 - Live lookups need no credentials for AWS and Azure and cover compute, block and object storage, NAT gateways, load balancers, the Kubernetes control plane and internet egress, including the default 100 GB egress line, plus RDS instances on AWS. Azure database instances need rows in the rates file. GCP live lookups cover Compute Engine with your own restricted key. Other services need rows in the rates file; each missing rate names the exact row.
@@ -37,85 +54,11 @@ Not released. 2.0.0 is on main and is not published; the rights questions in doc
 - The build names the Node type definitions in `tsconfig.json`. Without that entry `npm ci`, `npm run check` and `npm run build` failed once the SQLite dependency that had pulled them in was removed.
 - The composite action takes an exact `version`, checks the registry for it and stops when it is absent. It requires a price source through `rates_file` or `live`, fails on partial coverage unless `allow_partial` is true and reports `coverage`.
 
-# Changelog
+### Known limits
 
-All notable changes to this project will be documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
-
-## [Unreleased]
-
-### Security
-
-- Patch the high zod and body-parser advisories and the critical cross-spawn
-  advisory in production dependencies (zod 4.6.7, body-parser 2.4.0,
-  cross-spawn 7.1.2), with the moderate transitive hono, @hono/node-server,
-  fast-uri, ip-address and qs fixes. Raise the zod floor to ^4.6.6 and the
-  matching override floors so a regenerated lockfile cannot resolve back into
-  a vulnerable range. Updated dev tooling also clears a high vite advisory.
-
-### Changed
-
-- Merge the weekly pricing refresh pull request automatically when it holds only
-  the App's commit from the latest clean refresh, every automatically refreshed
-  price was confirmed live (curated tables are kept as they are), only
-  verification fields in the three `metadata.json` files changed and
-  pull-request CI passed. Everything else still waits for the owner. The job
-  that installs dependencies and calls providers is now read-only; a separate
-  job that runs no project code opens the pull request. The App is configured
-  with the new repository variable `PRICING_REFRESH_APP_CLIENT_ID` and secret
-  `PRICING_REFRESH_APP_PRIVATE_KEY`. Do not create the old
-  `PRICING_BOT_CLIENT_ID` and `PRICING_BOT_PRIVATE_KEY`, and delete them if
-  they exist: revisions from before the split read them in the job that installs
-  dependencies.
-
-### Fixed
-
-- Accept a GCP catalog price stamp up to 48 hours old, where the limit was 24.
-  The stamps this repository has recorded are daily, at midnight Pacific time,
-  and each is published some hours after its own time. Until then the newest
-  stamp is more than a day old, and a run in that window failed both the refresh
-  and the Health smoke test on a healthy catalog: on 2026-12-13 Cloud Storage still
-  served the stamp of 2026-12-12 08:00 UTC at 12:42 UTC. A catalog that has
-  stopped updating still fails within two days.
-- Add a Refresh delivery health check that fails once the `bot/pricing-refresh`
-  pull request has been open more than 8 days, naming it and whether its diff
-  holds a price table or only metadata files. Liveness had passed for seven
-  weeks while that pull request waited unmerged.
-- Comment on the health issue when the failing set changes and every 7 days
-  while red. Preview refresh dispatches no longer count as liveness.
-- Request the Azure GPU sizes `Standard_NC4as_T4_v3` and
-  `Standard_NC8as_T4_v3` under their exact names. Since October 2026 the
-  refresh had asked for them under a miscased name, Azure returned no items,
-  and the two prices were kept and stamped verified without being compared.
-  Both values were confirmed unchanged against the live API. The first refresh
-  after this fix changes their source URLs in the Azure metadata, so its pull
-  request waits for a manual merge.
-- Ask Azure again, at most twice and after a pause, for a VM size whose price
-  request failed, so a single throttled request no longer leaves the price
-  unconfirmed. A size Azure answers with no items is not asked again. A price is
-  confirmed only when Azure's items are filed under exactly the requested size
-  and give one Linux price; an answer for another size at the same price no
-  longer confirms it. Each item must also be for `eastus`, the
-  `Virtual Machines` service and `Consumption` pricing, in `USD` per
-  `1 Hour`, with a numeric price, so a price for another region, currency or
-  unit cannot confirm the bundled one by matching its number.
-- Fail the GCP refresh when a generated table holds an entry the generator does
-  not check: a region the refresh does not request, or a name outside the
-  generator mapping for that table. Such an entry used to be copied forward
-  unchecked under each new verification date.
-- Fail the AWS refresh when the EC2 CSV has no Tenancy, TermType,
-  CapacityStatus, Product Family, Unit or Currency column, or the RDS CSV has no
-  Database Engine, Deployment Option, TermType, Unit or Currency column. A
-  missing column used to widen the price selection without any warning. A row
-  now counts only when its unit is `Hrs`, its currency is `USD` and its price
-  is a plain decimal number. The price used to be read by its leading digits, so
-  a field such as `0.0116 per GB` read as 0.0116.
-- The EC2 capacity-status filter had never applied, because the refresh looked
-  for a `Capacity Status` column and AWS names it `CapacityStatus`. Both
-  spellings are now read. The first refresh with the filter applied
-  (2026-12-13) returned the same 107 EC2 prices, none changed; earlier
-  refreshes were not re-run.
+- Two calls of a module that take their region from the same data source count as one region. Passing a region prices both there, even when they are in different ones.
+- `nullable = false` on a Terraform variable is not read, so a null input replaces the variable's default.
+- The migration guide lists the billable parts that are not modeled. Coverage says that a rate was found for each resource, not that every part of it is priced.
 
 ## [1.2.3] - 2026-10-08
 
