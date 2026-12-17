@@ -91,6 +91,12 @@ export async function calculateNatGatewayCost(
  * Cost = hourly_price * monthly_hours (fixed component only; LCU/RCU-based
  * traffic charges are excluded as they require runtime traffic data).
  */
+const IMPLIED_LB_TYPE: Record<string, string> = {
+  aws_lb: "application",
+  aws_alb: "application",
+  azurerm_application_gateway: "application",
+};
+
 export async function calculateLoadBalancerCost(
   resource: ParsedResource,
   targetProvider: CloudProvider,
@@ -101,7 +107,17 @@ export async function calculateLoadBalancerCost(
   const notes: string[] = [];
   const breakdown: CostLineItem[] = [];
 
-  const lbType = (resource.attributes.load_balancer_type as string | undefined) ?? "application";
+  // aws_lb and aws_alb default to an application load balancer, and an
+  // Application Gateway is one. Other load balancer resources declare no type
+  // this tool reads, and are not priced as something they may not be.
+  const declared: unknown = resource.attributes.load_balancer_type;
+  if (declared !== undefined && declared !== null && (typeof declared !== "string" || !declared))
+    throw new Unavailable("Cannot read the load balancer type.");
+  const lbType = typeof declared === "string" ? declared : IMPLIED_LB_TYPE[resource.type];
+  if (!lbType)
+    throw new Unavailable(
+      "This load balancer's type cannot be read. It is not priced as an application load balancer.",
+    );
 
   const lbPrice = await pricingEngine
     .getProvider(targetProvider)

@@ -1,5 +1,14 @@
 import type { ParsedResource } from "../../types/resources.js";
-import { num as asNumber, coerceToString } from "../extractors/helpers.js";
+import { sanitizeForMessage } from "../../util/sanitize.js";
+import {
+  countOf,
+  lambdaArchitecture,
+  num as asNumber,
+  coerceToString,
+  reader,
+  noteUnreadable,
+  type Reader,
+} from "../extractors/helpers.js";
 import type { CfnResource } from "./cfn-types.js";
 
 /** Map from CloudFormation resource type to internal Terraform-style type. */
@@ -34,12 +43,21 @@ export function mapCfnResource(
 ): ParsedResource | null {
   const internalType = CFN_TYPE_MAP[resource.Type];
   if (!internalType) {
-    warnings.push(`Unsupported CloudFormation resource type: ${resource.Type} (${logicalId})`);
+    warnings.push(
+      `Unsupported CloudFormation resource type: ${sanitizeForMessage(resource.Type, 128)} (${sanitizeForMessage(logicalId, 128)})`,
+    );
     return null;
   }
 
+  if (resource.Condition !== undefined)
+    warnings.push(
+      `CloudFormation resource "${sanitizeForMessage(logicalId, 128)}" has a condition, which is not evaluated. It is counted.`,
+    );
+
   const props = resource.Properties ?? {};
-  const attributes = extractAttributes(resource.Type, props);
+  const inputs = reader();
+  const attributes = extractAttributes(resource.Type, props, inputs);
+  noteUnreadable(attributes, inputs.unreadable, logicalId, warnings);
 
   return {
     id: logicalId,
@@ -56,20 +74,23 @@ export function mapCfnResource(
 function extractAttributes(
   cfnType: string,
   props: Record<string, unknown>,
+  inputs: Reader,
 ): Record<string, unknown> {
   switch (cfnType) {
     case "AWS::EC2::Instance":
       return {
-        instance_type: asString(props.InstanceType),
+        instance_type: inputs.text("instance_type", props.InstanceType),
+        tenancy: inputs.text("tenancy", props.Tenancy),
         ami: asString(props.ImageId),
       };
 
     case "AWS::RDS::DBInstance":
       return {
-        instance_type: asString(props.DBInstanceClass),
-        engine: asString(props.Engine),
-        storage_size_gb: asNumber(props.AllocatedStorage),
-        multi_az: asBoolean(props.MultiAZ),
+        instance_type: inputs.text("instance_type", props.DBInstanceClass),
+        engine: inputs.text("engine", props.Engine),
+        storage_type: inputs.text("storage_type", props.StorageType),
+        storage_size_gb: inputs.number("storage_size_gb", props.AllocatedStorage),
+        multi_az: inputs.flag("multi_az", props.MultiAZ),
       };
 
     case "AWS::S3::Bucket":
@@ -77,14 +98,14 @@ function extractAttributes(
 
     case "AWS::EBS::Volume":
       return {
-        storage_type: asString(props.VolumeType),
-        storage_size_gb: asNumber(props.Size),
+        storage_type: inputs.text("storage_type", props.VolumeType),
+        storage_size_gb: inputs.number("storage_size_gb", props.Size),
         iops: asNumber(props.Iops),
       };
 
     case "AWS::ElasticLoadBalancingV2::LoadBalancer":
       return {
-        lb_type: asString(props.Type) ?? "application",
+        load_balancer_type: inputs.text("load_balancer_type", props.Type) ?? "application",
       };
 
     case "AWS::EC2::NatGateway":
@@ -95,23 +116,28 @@ function extractAttributes(
 
     case "AWS::Lambda::Function":
       return {
-        memory_size: asNumber(props.MemorySize),
-        timeout: asNumber(props.Timeout),
+        memory_size: inputs.number("memory_size", props.MemorySize),
+        timeout: inputs.number("timeout", props.Timeout),
+        ...lambdaArchitecture(props.Architectures),
       };
 
     case "AWS::DynamoDB::Table":
       return {
-        billing_mode: asString(props.BillingMode) ?? "PROVISIONED",
-        read_capacity: asNumber(
+        billing_mode: inputs.text("billing_mode", props.BillingMode) ?? "PROVISIONED",
+        read_capacity: inputs.number(
+          "read_capacity",
           (props.ProvisionedThroughput as Record<string, unknown> | undefined)?.ReadCapacityUnits,
         ),
-        write_capacity: asNumber(
+        write_capacity: inputs.number(
+          "write_capacity",
           (props.ProvisionedThroughput as Record<string, unknown> | undefined)?.WriteCapacityUnits,
         ),
+        table_class: inputs.text("table_class", props.TableClass),
+        global_secondary_index_count: countOf(props.GlobalSecondaryIndexes),
       };
 
     case "AWS::SQS::Queue":
-      return {};
+      return { fifo_queue: inputs.flag("fifo_queue", props.FifoQueue) };
 
     case "AWS::Route53::HostedZone":
       return {};
@@ -124,9 +150,9 @@ function extractAttributes(
 
     case "AWS::ElastiCache::CacheCluster":
       return {
-        instance_type: asString(props.CacheNodeType),
-        node_count: asNumber(props.NumCacheNodes),
-        engine: asString(props.Engine),
+        instance_type: inputs.text("instance_type", props.CacheNodeType),
+        node_count: inputs.number("node_count", props.NumCacheNodes),
+        engine: inputs.text("engine", props.Engine),
       };
 
     case "AWS::CloudFront::Distribution":
@@ -153,11 +179,4 @@ function extractTags(props: Record<string, unknown>): Record<string, string> {
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
-}
-
-function asBoolean(value: unknown): boolean | undefined {
-  if (typeof value === "boolean") return value;
-  if (value === "true") return true;
-  if (value === "false") return false;
-  return undefined;
 }

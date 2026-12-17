@@ -450,3 +450,111 @@ describe("ArmParser", () => {
     });
   });
 });
+
+describe("ARM properties that cannot be read", () => {
+  const disk = (diskSizeGB: unknown, parameters: object = {}) => [
+    {
+      path: "azuredeploy.json",
+      content: JSON.stringify({
+        $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        contentVersion: "1.0.0.0",
+        parameters,
+        resources: [
+          {
+            type: "Microsoft.Compute/disks",
+            apiVersion: "2023-04-02",
+            name: "dataDisk",
+            location: "eastus",
+            sku: { name: "Premium_LRS" },
+            properties: { diskSizeGB },
+          },
+        ],
+      }),
+    },
+  ];
+
+  it("resolves a size parameter that has a value", async () => {
+    const result = await parser.parse(
+      disk("[parameters('diskSize')]", { diskSize: { type: "int", defaultValue: 256 } }),
+    );
+    expect(result.resources[0].attributes.storage_size_gb).toBe(256);
+    expect(result.resources[0].attributes.unreadable).toBeUndefined();
+  });
+
+  it("names a size it cannot resolve instead of pricing a default", async () => {
+    for (const size of ["[parameters('missing')]", "[mul(parameters('n'), 2)]"]) {
+      const result = await parser.parse(disk(size));
+      expect(result.resources[0].attributes.unreadable).toEqual(["storage_size_gb"]);
+      expect(result.parse_warnings).toContain(
+        'Resource "dataDisk" has storage_size_gb that could not be read, so it is left unpriced. Write a literal value or supply its variable.',
+      );
+    }
+    const absent = await parser.parse(disk(undefined));
+    expect(absent.resources[0].attributes.unreadable).toBeUndefined();
+  });
+});
+
+describe("ARM constructs that are not evaluated", () => {
+  const parser = new ArmParser();
+  const template = (resource: object) => [
+    {
+      path: "azuredeploy.json",
+      content: JSON.stringify({
+        $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        contentVersion: "1.0.0.0",
+        resources: [
+          {
+            type: "Microsoft.Compute/disks",
+            apiVersion: "2023-04-02",
+            name: "dataDisk",
+            location: "eastus",
+            sku: { name: "Premium_LRS" },
+            properties: { diskSizeGB: 64 },
+            ...resource,
+          },
+        ],
+      }),
+    },
+  ];
+
+  it("warns about a copy loop, a condition and nested resources", async () => {
+    const cases: [object, string][] = [
+      [
+        { copy: { name: "disks", count: 4 } },
+        'ARM resource "dataDisk" uses a copy loop, which is not applied. It is counted once.',
+      ],
+      [
+        { condition: "[parameters('deploy')]" },
+        'ARM resource "dataDisk" has a condition, which is not evaluated. It is counted.',
+      ],
+      [
+        { resources: [{ type: "extensions", name: "x" }] },
+        'ARM resource "dataDisk" has nested resources, which are not read.',
+      ],
+    ];
+    for (const [extra, warning] of cases) {
+      const result = await parser.parse(template(extra));
+      expect(result.resources).toHaveLength(1);
+      expect(result.parse_warnings).toEqual([warning]);
+    }
+    const plain = await parser.parse(template({ condition: true, resources: [] }));
+    expect(plain.parse_warnings).toEqual([]);
+  });
+
+  it("warns when a cluster declares more agent pools than are priced", async () => {
+    const pool = { name: "p", count: 2, vmSize: "Standard_D2s_v3" };
+    const cluster = (pools: object[]) =>
+      template({
+        type: "Microsoft.ContainerService/managedClusters",
+        name: "aks",
+        sku: undefined,
+        properties: { agentPoolProfiles: pools },
+      });
+    const two = await parser.parse(cluster([pool, pool]));
+    expect(two.parse_warnings).toEqual([
+      'ARM resource "aks" declares 2 agent pools. Only the first is priced.',
+    ]);
+    const one = await parser.parse(cluster([pool]));
+    expect(one.parse_warnings).toEqual([]);
+  });
+});

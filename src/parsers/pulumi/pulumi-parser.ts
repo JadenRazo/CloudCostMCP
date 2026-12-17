@@ -3,6 +3,15 @@ import type { CloudProvider, ParsedResource, ResourceInventory } from "../../typ
 import type { PulumiStackExport } from "./pulumi-types.js";
 import { mapPulumiResource } from "./pulumi-resource-mapper.js";
 import { logger } from "../../logger.js";
+import { chooseRegion, noteRegion, regionEvidence } from "../region.js";
+import { settleGkeNodes } from "../gke.js";
+
+/** Provider resources in a stack export. Their inputs hold the region. */
+const PROVIDER_RESOURCES: Record<string, CloudProvider> = {
+  "pulumi:providers:aws": "aws",
+  "pulumi:providers:azure": "azure",
+  "pulumi:providers:gcp": "gcp",
+};
 
 export class PulumiParser implements IaCParser {
   readonly name = "Pulumi";
@@ -55,12 +64,15 @@ export class PulumiParser implements IaCParser {
 
     // Map resources, skipping Pulumi internal types (pulumi:pulumi:Stack, pulumi:providers:*)
     const resources: ParsedResource[] = [];
+    const regions = regionEvidence();
     for (const pulumiRes of stackExport.deployment.resources) {
       if (pulumiRes.type.startsWith("pulumi:")) {
+        const provider = PROVIDER_RESOURCES[pulumiRes.type];
+        if (provider) noteRegion(provider, pulumiRes.inputs ?? {}, regions);
         continue;
       }
 
-      const parsed = mapPulumiResource(pulumiRes, warnings);
+      const parsed = mapPulumiResource(pulumiRes, warnings, regions);
       if (parsed) {
         parsed.source_file = file.path;
         resources.push(parsed);
@@ -69,7 +81,8 @@ export class PulumiParser implements IaCParser {
 
     // Determine dominant provider and region
     const dominantProvider = inferDominantProvider(resources);
-    const dominantRegion = inferDominantRegion(resources, dominantProvider);
+    const dominantRegion = chooseRegion(dominantProvider, { unreadable: false }, regions, warnings);
+    settleGkeNodes(resources, true);
 
     // Build by_type counts
     const byType: Record<string, number> = {};
@@ -109,12 +122,6 @@ function emptyInventory(warnings: string[]): ResourceInventory {
   };
 }
 
-const PROVIDER_DEFAULTS: Record<CloudProvider, string> = {
-  aws: "us-east-1",
-  azure: "eastus",
-  gcp: "us-central1",
-};
-
 function inferDominantProvider(resources: ParsedResource[]): CloudProvider {
   if (resources.length === 0) return "aws";
 
@@ -132,12 +139,4 @@ function inferDominantProvider(resources: ParsedResource[]): CloudProvider {
     }
   }
   return dominant;
-}
-
-function inferDominantRegion(resources: ParsedResource[], provider: CloudProvider): string {
-  const matching = resources.filter((r) => r.provider === provider);
-  if (matching.length === 0) return PROVIDER_DEFAULTS[provider];
-
-  // Use the region of the first resource from the dominant provider
-  return matching[0].region;
 }

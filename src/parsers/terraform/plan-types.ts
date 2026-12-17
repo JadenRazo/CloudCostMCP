@@ -9,6 +9,10 @@ export interface TerraformPlan {
   format_version: string;
   terraform_version: string;
   resource_changes: ResourceChange[];
+  /** Root variable values, as { name: { value } }. */
+  variables?: unknown;
+  /** Provider blocks and the resources that use them, as written. */
+  configuration?: unknown;
   prior_state?: PriorState;
 }
 

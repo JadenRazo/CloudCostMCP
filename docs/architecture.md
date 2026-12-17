@@ -286,7 +286,6 @@ src/
 │   ├── pricing-engine.ts PricingProvider interface + PricingEngine router
 │   ├── cache.ts          SQLite-backed NormalizedPrice cache
 │   ├── interpolation.ts  interpolateByVcpuRatio, interpolateByStepOrder
-│   ├── fetch-utils.ts    Shared HTTP fetch helpers
 │   ├── aws/              AwsBulkLoader + normalizer
 │   ├── azure/            AzureRetailClient + normalizer
 │   └── gcp/              GcpBundledLoader + bundled normalizer

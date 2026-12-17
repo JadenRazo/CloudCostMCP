@@ -1,4 +1,4 @@
-import { component } from "../pricing/policy.js";
+import { component, Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -69,6 +69,9 @@ export function calculateMessagingCost(
   let totalMonthly = 0;
 
   if (targetProvider === "aws") {
+    // FIFO topics are billed differently, so they are not priced as standard ones.
+    if (resource.attributes.fifo_topic === true)
+      throw new Unavailable("SNS FIFO topics are not priced. Only standard topics are.");
     // SNS publish requests
     const billableRequests = Math.max(
       0,
@@ -109,8 +112,14 @@ export function calculateMessagingCost(
     }
   } else if (targetProvider === "azure") {
     const tier = (resource.attributes.sku ?? "basic").toLowerCase();
+    // Premium has no rate here and is not priced as Standard. Other text is not
+    // priced as Basic.
+    if (tier === "premium")
+      throw new Unavailable("Service Bus Premium is not priced. Only Basic and Standard are.");
+    if (tier !== "basic" && tier !== "standard")
+      throw new Unavailable("Cannot read the Service Bus sku. Set Basic, Standard or Premium.");
 
-    if (tier === "standard" || tier === "premium") {
+    if (tier === "standard") {
       // Standard tier
       breakdown.push({
         description: "Service Bus Standard tier base fee",
@@ -242,10 +251,18 @@ export function calculateMqBrokerCost(
   const notes: string[] = [];
   const breakdown: CostLineItem[] = [];
 
-  const instanceType = resource.attributes.instance_type ?? "mq.m5.large";
+  // Instance types are not priced alike, so none is assumed.
+  const instanceType = resource.attributes.instance_type;
+  if (!instanceType) throw new Unavailable("Declare the MQ broker instance type. None is assumed.");
   const engine = (resource.attributes.engine_type as string | undefined) ?? "ActiveMQ";
+  // Undeclared is SINGLE_INSTANCE, the provider default. A cluster or unreadable
+  // text is not priced as either mode.
   const deploymentMode =
     (resource.attributes.deployment_mode as string | undefined) ?? "SINGLE_INSTANCE";
+  if (deploymentMode !== "SINGLE_INSTANCE" && deploymentMode !== "ACTIVE_STANDBY_MULTI_AZ")
+    throw new Unavailable(
+      "This MQ deployment mode is not priced. Only SINGLE_INSTANCE and ACTIVE_STANDBY_MULTI_AZ are.",
+    );
   const storageGb = resource.attributes.storage_size_gb ?? AWS_MQ_DEFAULT_STORAGE_GB;
 
   const instanceMultiplier = deploymentMode === "ACTIVE_STANDBY_MULTI_AZ" ? 2 : 1;

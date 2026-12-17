@@ -4,6 +4,7 @@ import type { ResourceInventory } from "../../types/resources.js";
 import type { CloudFormationTemplate, CfnParameter } from "./cfn-types.js";
 import { mapCfnResource } from "./cfn-resource-mapper.js";
 import { logger } from "../../logger.js";
+import { sanitizeForMessage } from "../../util/sanitize.js";
 import type { ParsedResource } from "../../types/resources.js";
 
 export class CloudFormationParser implements IaCParser {
@@ -126,7 +127,9 @@ function resolveParameters(
     } else if (param.Default !== undefined) {
       resolved[name] = param.Default;
     } else {
-      warnings.push(`Parameter '${name}' has no default value and no override provided`);
+      warnings.push(
+        `Parameter '${sanitizeForMessage(name, 128)}' has no default value and no override provided`,
+      );
     }
   }
 

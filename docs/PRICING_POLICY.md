@@ -1,6 +1,6 @@
 # Pricing policy and source register
 
-Reviewed on 2026-12-14 for the proposed 2.0 migration. This is a conservative engineering position, not legal advice and not legal clearance. Rights depend on the applicable agreement, region, product and use. Counsel or the provider must resolve the open questions below. Public does not mean redistributable, and nothing here assumes it does.
+Reviewed on 2026-12-14 for the 2.0 migration. This is a conservative engineering position, not legal advice and not legal clearance. Rights depend on the applicable agreement, region, product and use. Counsel or the provider must resolve the open questions below. Public does not mean redistributable, and nothing here assumes it does.
 
 ## What was read
 
@@ -37,7 +37,7 @@ No provider page names the terms that govern its price data. Each row below reco
 | Azure Retail Prices API | Off by default. With CLOUDCOST_LIVE=azure, each lookup is one narrowly filtered query for one meter in one region, the minimum the estimate needs. A paginated answer is treated as ambiguous and not followed. No credentials, no bulk retrieval, no history. Covered rates: virtual machines, managed disks, block blob storage, NAT gateway, load balancer, Application Gateway, the AKS control plane and internet egress. Database meters are not looked up. |
 | Google Cloud Billing Catalog API | Off by default and unusable without the user's own restricted GCP_PRICING_API_KEY. No shared, bundled or project-supplied key. Compute Engine machines only, assembled from catalog components with complete pagination. Not exercised against the live API in this review. |
 | gcosts mappings | LICENSE and build/mapping.csv match the upstream Git blobs. Machine definitions and adapted code keep attribution in THIRD_PARTY_NOTICES.md. Apache-2.0 covers the author's licensed contributions. It cannot establish rights to independently sourced API data, so only matching rules, specifications, code and notices are retained, never prices. |
-| Project mappings, formulas, static FX and assumptions | Project MIT license. Provenance of each historical specification and FX assumption has not been independently established. Hash-allowlisted mappings, calculators without embedded provider rate tables, explicit FX vintage. Audit mapping origins before release. |
+| Project mappings, formulas, static FX and assumptions | Project MIT license. Provenance of each historical specification and FX assumption has not been independently established. Hash-allowlisted mappings, calculators without embedded provider rate tables, explicit FX vintage. The mapping files were traced through this repository's history on 2026-12-15. The seven project files (instance, region, storage and resource-type equivalences, and instance specifications) first appear on 2026-03-25 with no recorded source, and hold no prices. The three files under data/gcp first appear on 2026-10-08. THIRD_PARTY_NOTICES.md attributes them to gcosts at the revision it names: the license and mapping.csv as copies, machines.json as an adaptation. History shows when a file entered the repository, not where its contents came from. Where the March figures were taken from is not established, and formulas and FX assumptions were not traced. |
 | Operator inputs | Local rate files can contain confidential or contract-restricted information. Use only authorized synthetic, first-party or licensed rates, including the right to display them to the chosen client. Treat all emitted reports accordingly. |
 
 ## Output and retention controls
@@ -57,9 +57,9 @@ No price cache or history is opened. Only concurrent identical requests share an
 
 ## Delivery controls
 
-The proposal removes refresh, recovery, auto-merge, golden regeneration and live smoke jobs. Dependency health continues. CI and release inspect the tarball allowlist, mapping hashes, compiled JavaScript and textual content, then exercise a clean install. CI uploads that checked archive. Release publishes those same checked bytes in its own job. No container definition was found on the reviewed branch. Downstream images should copy only a reviewed installation and exclude local rates, keys, caches, examples and build context. Pattern checks cannot prove provenance. Review source, compiled diffs, licenses and mappings manually. Do not lower review gates to silence failures.
+Version 2 removes the refresh, recovery, auto-merge, golden regeneration and live smoke jobs. Dependency health continues. CI and release inspect the tarball allowlist, mapping hashes, compiled JavaScript and textual content, then exercise a clean install. CI uploads the archive it checked. The release job builds its own archive, runs the same checks on it and publishes that one. The repository holds no container definition. Downstream images should copy only a reviewed installation and exclude local rates, keys, caches, examples and build context. Pattern checks cannot prove provenance. Review source, compiled diffs, licenses and mappings manually. Do not lower review gates to silence failures.
 
-Until this branch merges, main still carries the 1.x refresh, health and auto-merge workflows and the bundled tables they maintain. Published 1.x packages contain those tables. Neither is changed by this branch, and both remain open under question 5 below.
+Published 1.x packages contain bundled provider tables, and the release/1.x branch keeps those tables with the workflows and scripts that maintained them. Removing them from version 2 changes neither, and both remain open under question 11 below.
 
 ## Unresolved rights
 

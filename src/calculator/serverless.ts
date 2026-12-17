@@ -1,4 +1,4 @@
-import { component } from "../pricing/policy.js";
+import { component, Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -41,6 +41,14 @@ export function calculateLambdaCost(
   const memoryMb =
     (resource.attributes.memory_size as number | undefined) ?? DEFAULT_LAMBDA_MEMORY_MB;
   const timeoutSec = (resource.attributes.timeout as number | undefined) ?? 3;
+  // Architectures written but unreadable, such as an unresolved variable, are
+  // not priced as x86_64.
+  const architectures: unknown = resource.attributes.architectures;
+  if (
+    architectures !== undefined &&
+    !(Array.isArray(architectures) && architectures.every((name) => typeof name === "string"))
+  )
+    throw new Unavailable("Cannot read the Lambda architectures. Set a literal list.");
   const architecture = (resource.attributes.architecture as string | undefined) ?? "x86_64";
 
   const invocationsPerMonth =
@@ -122,17 +130,34 @@ export function calculateDynamoDbCost(
   const notes: string[] = [];
   const breakdown: CostLineItem[] = [];
 
+  // Undeclared is PROVISIONED, the provider default.
   const billingMode = (
-    (resource.attributes.billing_mode as string | undefined) ?? "PAY_PER_REQUEST"
+    (resource.attributes.billing_mode as string | undefined) ?? "PROVISIONED"
   ).toUpperCase();
+  if (billingMode !== "PROVISIONED" && billingMode !== "PAY_PER_REQUEST")
+    throw new Unavailable(
+      "Cannot read the DynamoDB billing mode. Set PROVISIONED or PAY_PER_REQUEST.",
+    );
+  // Each replica region is billed, and that is not modeled.
+  const replicas: unknown = resource.attributes.replica_count;
+  if (replicas !== undefined && replicas !== 0)
+    throw new Unavailable(
+      "DynamoDB global tables are not priced. Only tables without a replica are.",
+    );
+  const tableClass: unknown = resource.attributes.table_class;
+  if (
+    tableClass !== undefined &&
+    (typeof tableClass !== "string" || tableClass.toUpperCase() !== "STANDARD")
+  )
+    throw new Unavailable("This DynamoDB table class is not priced. Only STANDARD is.");
 
-  const readCapacity = (resource.attributes.read_capacity as number | undefined) ?? 5;
-  const writeCapacity = (resource.attributes.write_capacity as number | undefined) ?? 5;
+  const readCapacity: unknown = resource.attributes.read_capacity;
+  const writeCapacity: unknown = resource.attributes.write_capacity;
   const storageGb = resource.attributes.storage_size_gb ?? DEFAULT_DYNAMO_STORAGE_GB;
 
   let totalMonthly = 0;
 
-  if (billingMode === "PAY_PER_REQUEST" || billingMode === "ON_DEMAND") {
+  if (billingMode === "PAY_PER_REQUEST") {
     const readsMonthly =
       (resource.attributes.monthly_reads as number | undefined) ?? DEFAULT_DYNAMO_READS_MONTHLY;
     const writesMonthly =
@@ -168,7 +193,15 @@ export function calculateDynamoDbCost(
       );
     }
   } else {
-    // PROVISIONED
+    // PROVISIONED. Capacity is billed whether used or not, so none is assumed.
+    if (typeof readCapacity !== "number" || typeof writeCapacity !== "number")
+      throw new Unavailable(
+        "Declare the read and write capacity of a PROVISIONED table. None is assumed.",
+      );
+    // Each index has its own provisioned capacity, and that is not modeled.
+    const indexes: unknown = resource.attributes.global_secondary_index_count;
+    if (indexes !== undefined && indexes !== 0)
+      throw new Unavailable("Global secondary indexes on a PROVISIONED table are not priced.");
     const wcuCost = writeCapacity * component("DYNAMO_PROVISIONED_WCU_PER_HR") * MONTHLY_HOURS;
     const rcuCost = readCapacity * component("DYNAMO_PROVISIONED_RCU_PER_HR") * MONTHLY_HOURS;
 

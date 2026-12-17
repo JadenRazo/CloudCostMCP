@@ -63,6 +63,10 @@ export async function calculateComputeCost(
   // Fetch compute price.
   if (!effectiveInstance)
     throw new Unavailable("Missing compute instance type. Resolve attributes.");
+  // Rates are for shared tenancy. A dedicated instance or host costs more.
+  const tenancy: unknown = resource.attributes.tenancy;
+  if (tenancy !== undefined && tenancy !== null && tenancy !== "default")
+    throw new Unavailable("Dedicated tenancy is not priced. Only default tenancy is.");
   const computePrice = await pricingEngine
     .getProvider(targetProvider)
     .getComputePrice(

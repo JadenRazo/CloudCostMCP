@@ -58,8 +58,19 @@ describe("serverless", () => {
     );
   });
 
+  it("does not price Lambda architectures it cannot read as x86_64", async () => {
+    for (const architectures of ["${var.arch}", [1]]) {
+      const unread = await price(rated(rows), resource("aws_lambda_function", { architectures }));
+      expect(unread.estimate).toBeUndefined();
+      expect(unread.missing).toBe("Cannot read the Lambda architectures. Set a literal list.");
+    }
+  });
+
   it("prices DynamoDB on demand and provisioned", async () => {
-    const onDemand = await price(rated(rows), resource("aws_dynamodb_table", {}));
+    const onDemand = await price(
+      rated(rows),
+      resource("aws_dynamodb_table", { billing_mode: "PAY_PER_REQUEST" }),
+    );
     expect(onDemand.estimate.monthly_cost).toBe(1.75);
     expect(onDemand.estimate.breakdown).toHaveLength(3);
     expect(onDemand.estimate.notes.join(" ")).toMatch(
@@ -77,6 +88,51 @@ describe("serverless", () => {
     // 4 x 0.001 x 730 + 10 x 0.0005 x 730 + 2 x 0.5
     expect(provisioned.estimate.monthly_cost).toBe(7.57);
     expect(provisioned.estimate.notes).toContain("Provisioned billing mode: 4 WCU, 10 RCU");
+    // Undeclared is PROVISIONED, the provider default.
+    const undeclared = await price(
+      rated(rows),
+      resource("aws_dynamodb_table", { write_capacity: 4, read_capacity: 10, storage_size_gb: 2 }),
+    );
+    expect(undeclared.estimate.monthly_cost).toBe(7.57);
+  });
+
+  it("leaves a DynamoDB table unpriced when its mode, capacity or layout is not priced", async () => {
+    const capacity = { read_capacity: 10, write_capacity: 4 };
+    const noCapacity =
+      "Declare the read and write capacity of a PROVISIONED table. None is assumed.";
+    const badMode = "Cannot read the DynamoDB billing mode. Set PROVISIONED or PAY_PER_REQUEST.";
+    for (const [attributes, message] of [
+      [{}, noCapacity],
+      [{ billing_mode: "PROVISIONED", read_capacity: 10 }, noCapacity],
+      [{ billing_mode: "ON_DEMAND" }, badMode],
+      [{ billing_mode: "${var.mode}", ...capacity }, badMode],
+      [
+        { ...capacity, global_secondary_index_count: 2 },
+        "Global secondary indexes on a PROVISIONED table are not priced.",
+      ],
+      [
+        { billing_mode: "PAY_PER_REQUEST", replica_count: 1 },
+        "DynamoDB global tables are not priced. Only tables without a replica are.",
+      ],
+      [
+        { ...capacity, table_class: "STANDARD_INFREQUENT_ACCESS" },
+        "This DynamoDB table class is not priced. Only STANDARD is.",
+      ],
+    ] as const) {
+      const result = await price(rated(rows), resource("aws_dynamodb_table", attributes));
+      expect(result.estimate, message).toBeUndefined();
+      expect(result.missing).toBe(message);
+    }
+    // On demand, index requests are table requests, and STANDARD is the default class.
+    const indexed = await price(
+      rated(rows),
+      resource("aws_dynamodb_table", {
+        billing_mode: "PAY_PER_REQUEST",
+        global_secondary_index_count: 2,
+        table_class: "STANDARD",
+      }),
+    );
+    expect(indexed.estimate.monthly_cost).toBe(1.75);
   });
 
   it("prices SQS standard and FIFO queues per million requests", async () => {
@@ -100,9 +156,15 @@ describe("cache and CDN", () => {
       "ELASTICACHE_NODE_PRICES:cache.t3.micro": 0.5,
       "ELASTICACHE_NODE_PRICES:cache.m5.large": 1,
     });
-    expect(
-      (await price(rated(rows), resource("aws_elasticache_cluster", {}))).estimate.monthly_cost,
-    ).toBe(365);
+    const one = await price(
+      rated(rows),
+      resource("aws_elasticache_cluster", { instance_type: "cache.t3.micro" }),
+    );
+    expect(one.estimate.monthly_cost).toBe(365);
+    // A node in a replication group takes its type from the group: not guessed.
+    const undeclared = await price(rated(rows), resource("aws_elasticache_cluster", {}));
+    expect(undeclared.estimate).toBeUndefined();
+    expect(undeclared.missing).toBe("Declare the cache node type. None is assumed.");
     const two = await price(
       rated(rows),
       resource("aws_elasticache_cluster", { instance_type: "cache.m5.large", node_count: 2 }),
@@ -147,6 +209,17 @@ describe("cache and CDN", () => {
     const ha = await price(rated(rows), resource("google_redis_instance", { tier: "STANDARD_HA" }));
     expect(ha.estimate.monthly_cost).toBe(14.6);
     expect(ha.estimate.breakdown[0].description).toBe("GCP Redis STANDARD_HA (1GB, 730h/month)");
+    const declared = await price(
+      rated(rows),
+      resource("google_redis_instance", { tier: "basic", memory_size: 5 }),
+    );
+    expect(declared.estimate.monthly_cost).toBe(36.5);
+    // Any other tier, including an unresolved one, is not priced as basic.
+    for (const tier of ["STANDARD", "${var.tier}"]) {
+      const other = await price(rated(rows), resource("google_redis_instance", { tier }));
+      expect(other.estimate, tier).toBeUndefined();
+      expect(other.missing).toBe("Cannot read the Memorystore tier. Set BASIC or STANDARD_HA.");
+    }
   });
 
   it("splits CloudFront transfer at the 10 TB boundary", async () => {
@@ -194,7 +267,7 @@ describe("platform services", () => {
     });
     const paid = await price(rated(rows), resource("azurerm_app_service_plan", { sku: "P1 v2" }));
     expect(paid.estimate.monthly_cost).toBe(365);
-    expect(paid.estimate.breakdown[0].description).toBe("App Service Plan P1 v2 (730h/month)");
+    expect(paid.estimate.breakdown[0].description).toBe("App Service Plan P1 v2 x1 (730h/month)");
     const bySize = await price(
       rated(rows),
       resource("azurerm_app_service_plan", { sku_size: "S1" }),
@@ -207,6 +280,34 @@ describe("platform services", () => {
     expect(free.breakdown.coverage?.complete).toBe(true);
     const unknown = await price(rated(rows), resource("azurerm_app_service_plan", { sku: "I9" }));
     expect(unknown.missing).toBe("Add component APP_SERVICE_PRICES:i9 to CLOUDCOST_RATES_FILE.");
+  });
+
+  it("prices an App Service plan as its declared instance count", async () => {
+    const rows = parts("azure", { "APP_SERVICE_PRICES:s1": 1 });
+    const three = await price(
+      rated(rows),
+      resource("azurerm_app_service_plan", { sku: "S1", capacity: 3 }),
+    );
+    expect(three.estimate.monthly_cost).toBe(2190);
+    expect(three.estimate.breakdown[0]).toMatchObject({
+      description: "App Service Plan S1 x3 (730h/month)",
+      quantity: 2190,
+      unit_price: 1,
+    });
+    expect(three.estimate.notes).toContain("3 instances priced");
+    const one = await price(rated(rows), resource("azurerm_app_service_plan", { sku: "S1" }));
+    expect(one.estimate.monthly_cost).toBe(730);
+    expect(one.estimate.notes).toContain("1 instance priced");
+    for (const capacity of [0, -1, 1.5, "3"]) {
+      const unread = await price(
+        rated(rows),
+        resource("azurerm_app_service_plan", { sku: "S1", capacity }),
+      );
+      expect(unread.estimate, String(capacity)).toBeUndefined();
+      expect(unread.missing).toBe(
+        "Cannot read the App Service plan instance count. Set a whole number of 1 or more.",
+      );
+    }
   });
 
   it("prices Cosmos DB provisioned throughput or serverless, plus storage", async () => {
@@ -235,6 +336,20 @@ describe("platform services", () => {
       expect(serverless.estimate.monthly_cost).toBe(0.55);
       expect(serverless.estimate.breakdown[0].unit).toBe("1M RU");
     }
+    // Each region is billed: more than one is not priced.
+    const single = await price(
+      rated(rows),
+      resource("azurerm_cosmosdb_account", { geo_location_count: 1 }),
+    );
+    expect(single.estimate.monthly_cost).toBe(29.45);
+    const regions = await price(
+      rated(rows),
+      resource("azurerm_cosmosdb_account", { geo_location_count: 2 }),
+    );
+    expect(regions.estimate).toBeUndefined();
+    expect(regions.missing).toBe(
+      "Cosmos DB in more than one region is not priced. Only one geo_location is.",
+    );
   });
 
   it("prices function platforms from executions and GB-seconds", async () => {
@@ -457,6 +572,12 @@ describe("API gateway, WAF, search and ML endpoints", () => {
       "1M messages",
       "1M conn-min",
     ]);
+    // A v2 API is HTTP or WEBSOCKET. Other text is not priced as either.
+    for (const api_type of ["GRPC", "${VAR.PROTOCOL}", "REST"]) {
+      const other = await price(rated(rows), resource("aws_apigatewayv2_api", { api_type }));
+      expect(other.estimate, api_type).toBeUndefined();
+      expect(other.missing).toBe("Cannot read the API protocol type. Set HTTP or WEBSOCKET.");
+    }
   });
 
   it("prices Azure API Management by calls or by a fixed tier", async () => {
@@ -560,9 +681,16 @@ describe("API gateway, WAF, search and ML endpoints", () => {
       AWS_OPENSEARCH_EBS_GP3_PER_GB: 0.1,
       AWS_OPENSEARCH_EBS_GP2_PER_GB: 0.2,
     });
+    // No instance type: not guessed.
+    const undeclared = await price(rated(rows), resource("aws_opensearch_domain", {}));
+    expect(undeclared.estimate).toBeUndefined();
+    expect(undeclared.missing).toBe("Declare the OpenSearch instance type. None is assumed.");
     const assumed = await price(
       rated(rows),
-      resource("aws_opensearch_domain", { engine_version: "OpenSearch_2.11" }),
+      resource("aws_opensearch_domain", {
+        instance_type: "t3.medium.search",
+        engine_version: "OpenSearch_2.11",
+      }),
     );
     expect(assumed.estimate.monthly_cost).toBe(74);
     expect(assumed.estimate.confidence).toBe("medium");
@@ -584,7 +712,7 @@ describe("API gateway, WAF, search and ML endpoints", () => {
     });
     const diskless = await price(
       rated(rows),
-      resource("aws_opensearch_domain", { volume_size: 0 }),
+      resource("aws_opensearch_domain", { instance_type: "t3.medium.search", volume_size: 0 }),
     );
     expect(diskless.estimate.monthly_cost).toBe(73);
     expect(diskless.estimate.breakdown).toHaveLength(1);
@@ -595,6 +723,17 @@ describe("API gateway, WAF, search and ML endpoints", () => {
     expect(unknown.missing).toBe(
       "Add component AWS_OPENSEARCH_HOURLY_RATES:z9.search to CLOUDCOST_RATES_FILE.",
     );
+    // A volume type without a rate here is not priced as gp3.
+    for (const volume_type of ["io1", "standard", "${var.volume_type}"]) {
+      const other = await price(
+        rated(rows),
+        resource("aws_opensearch_domain", { instance_type: "m5.large.search", volume_type }),
+      );
+      expect(other.estimate, volume_type).toBeUndefined();
+      expect(other.missing).toBe(
+        "This OpenSearch volume type is not priced. Only gp2 and gp3 are.",
+      );
+    }
   });
 
   it("uses a low-confidence equivalent for search on other providers", async () => {
@@ -617,16 +756,29 @@ describe("API gateway, WAF, search and ML endpoints", () => {
   it("prices ML endpoints at low confidence and refuses an unsupported target", async () => {
     const sagemaker = await price(
       rated(parts("aws", { "SAGEMAKER_INSTANCE_PRICES:ml.m5.large": 0.2 })),
-      resource("aws_sagemaker_endpoint", { instance_count: 2 }),
+      resource("aws_sagemaker_endpoint", { instance_type: "ml.m5.large", instance_count: 2 }),
     );
     expect(sagemaker.estimate.monthly_cost).toBe(292);
     expect(sagemaker.estimate.confidence).toBe("low");
     expect(sagemaker.estimate.notes[0]).toBe("SageMaker endpoint: 2 x ml.m5.large");
     const vertex = await price(
       rated(parts("gcp", { "VERTEX_AI_MACHINE_PRICES:n1-standard-4": 0.3 })),
-      resource("google_vertex_ai_endpoint", {}),
+      resource("google_vertex_ai_endpoint", { machine_type: "n1-standard-4" }),
     );
     expect(vertex.estimate.monthly_cost).toBe(219);
+    // No instance or machine type: not guessed.
+    const noInstance = await price(
+      rated(parts("aws", { "SAGEMAKER_INSTANCE_PRICES:ml.m5.large": 0.2 })),
+      resource("aws_sagemaker_endpoint", { instance_count: 2 }),
+    );
+    expect(noInstance.estimate).toBeUndefined();
+    expect(noInstance.missing).toBe("Declare the SageMaker instance type. None is assumed.");
+    const noMachine = await price(
+      rated(parts("gcp", { "VERTEX_AI_MACHINE_PRICES:n1-standard-4": 0.3 })),
+      resource("google_vertex_ai_endpoint", {}),
+    );
+    expect(noMachine.estimate).toBeUndefined();
+    expect(noMachine.missing).toBe("Declare the Vertex AI machine type. None is assumed.");
     const azure = await price(
       rated(parts("azure", { AZURE_SEARCH_MONTH: 1 })),
       resource("aws_sagemaker_endpoint", {}),
@@ -658,6 +810,15 @@ describe("messaging", () => {
     expect(within.estimate.monthly_cost).toBe(0.3);
     expect(within.estimate.breakdown[0]).toMatchObject({ quantity: 0, monthly_cost: 0 });
     expect(within.estimate.notes).toContain("All publish requests within AWS SNS free tier");
+    const standard = await price(
+      rated(rows),
+      resource("aws_sns_topic", { fifo_topic: false, monthly_messages: 500_000 }),
+    );
+    expect(standard.estimate.monthly_cost).toBe(0.3);
+    // FIFO topics are billed differently: not priced as standard.
+    const fifo = await price(rated(rows), resource("aws_sns_topic", { fifo_topic: true }));
+    expect(fifo.estimate).toBeUndefined();
+    expect(fifo.missing).toBe("SNS FIFO topics are not priced. Only standard topics are.");
   });
 
   it("itemises every Service Bus charge it totals", async () => {
@@ -687,6 +848,24 @@ describe("messaging", () => {
     );
     expect(free.estimate.monthly_cost).toBe(0.05);
     expect(free.estimate.breakdown).toHaveLength(1);
+    const lower = await price(
+      rated(rows),
+      resource("azurerm_servicebus_namespace", { sku: "standard", monthly_messages: 2_000_000 }),
+    );
+    expect(lower.estimate.monthly_cost).toBe(11.6);
+    // Premium has no rate and is not priced as Standard; other text is not priced as Basic.
+    const premium = "Service Bus Premium is not priced. Only Basic and Standard are.";
+    const unread = "Cannot read the Service Bus sku. Set Basic, Standard or Premium.";
+    for (const [sku, message] of [
+      ["Premium", premium],
+      ["PREMIUM", premium],
+      ["Enterprise", unread],
+      ["${var.sku}", unread],
+    ]) {
+      const other = await price(rated(rows), resource("azurerm_servicebus_namespace", { sku }));
+      expect(other.estimate, sku).toBeUndefined();
+      expect(other.missing).toBe(message);
+    }
   });
 
   it("prices Pub/Sub delivery per TiB beyond the free allowance, and acknowledgements per million", async () => {
@@ -719,12 +898,17 @@ describe("messaging", () => {
       "AWS_MQ_INSTANCE_PRICES:mq.m5.large": 0.5,
       AWS_MQ_STORAGE_PER_GB: 0.1,
     });
-    expect((await price(rated(rows), resource("aws_mq_broker", {}))).estimate.monthly_cost).toBe(
-      367,
+    const single = { instance_type: "mq.m5.large" };
+    const one = await price(rated(rows), resource("aws_mq_broker", single));
+    expect(one.estimate.monthly_cost).toBe(367);
+    const declared = await price(
+      rated(rows),
+      resource("aws_mq_broker", { ...single, deployment_mode: "SINGLE_INSTANCE" }),
     );
+    expect(declared.estimate.monthly_cost).toBe(367);
     const standby = await price(
       rated(rows),
-      resource("aws_mq_broker", { deployment_mode: "ACTIVE_STANDBY_MULTI_AZ" }),
+      resource("aws_mq_broker", { ...single, deployment_mode: "ACTIVE_STANDBY_MULTI_AZ" }),
     );
     expect(standby.estimate.monthly_cost).toBe(732);
     expect(standby.estimate.breakdown[0].quantity).toBe(1460);
@@ -735,6 +919,21 @@ describe("messaging", () => {
     expect(unknown.missing).toBe(
       "Add component AWS_MQ_INSTANCE_PRICES:mq.z9.huge to CLOUDCOST_RATES_FILE.",
     );
+    // No host instance type: not guessed.
+    const undeclared = await price(rated(rows), resource("aws_mq_broker", {}));
+    expect(undeclared.estimate).toBeUndefined();
+    expect(undeclared.missing).toBe("Declare the MQ broker instance type. None is assumed.");
+    // A cluster, or text that is neither mode, is not priced as a single instance.
+    for (const deployment_mode of ["CLUSTER_MULTI_AZ", "${var.mode}", "active_standby_multi_az"]) {
+      const other = await price(
+        rated(rows),
+        resource("aws_mq_broker", { ...single, deployment_mode }),
+      );
+      expect(other.estimate, deployment_mode).toBeUndefined();
+      expect(other.missing).toBe(
+        "This MQ deployment mode is not priced. Only SINGLE_INSTANCE and ACTIVE_STANDBY_MULTI_AZ are.",
+      );
+    }
   });
 
   it("prices Event Hubs by throughput or processing units", async () => {

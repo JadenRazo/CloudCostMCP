@@ -1,6 +1,6 @@
 import type { ResourceAttributes } from "../../types/index.js";
 import type { AttributeExtractor } from "./helpers.js";
-import { firstBlock, str, num, bool } from "./helpers.js";
+import { firstBlock, str, num, bool, poolNames } from "./helpers.js";
 
 export const gcpExtractors: Record<string, AttributeExtractor> = {
   google_compute_instance(block) {
@@ -22,10 +22,20 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     return attrs;
   },
 
+  google_storage_bucket(block) {
+    const attrs: ResourceAttributes = {};
+    if (str(block["storage_class"])) attrs.storage_class = str(block["storage_class"]);
+    if (str(block["location"])) attrs.location = str(block["location"]);
+    return attrs;
+  },
+
   google_sql_database_instance(block) {
     const settings = firstBlock(block, "settings");
     const attrs: ResourceAttributes = {};
     if (str(settings["tier"])) attrs.tier = str(settings["tier"]);
+    // Kept as written. The calculator prices a ZONAL instance only.
+    if (settings["availability_type"] !== undefined)
+      attrs.availability_type = settings["availability_type"];
     if (str(block["database_version"])) attrs.engine = str(block["database_version"]);
     if (str(block["region"])) attrs.region_attr = str(block["region"]);
     const dataCacheConfig = firstBlock(settings, "data_cache_config");
@@ -41,7 +51,16 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     if (str(nodeConfig["machine_type"])) attrs.machine_type = str(nodeConfig["machine_type"]);
     if (block["initial_node_count"] !== undefined)
       attrs.node_count = num(block["initial_node_count"]);
+    if (block["remove_default_node_pool"] !== undefined)
+      attrs.remove_default_node_pool = bool(block["remove_default_node_pool"]);
     if (str(block["location"])) attrs.zone = str(block["location"]);
+    // Kept as written: node counts are per zone, so the calculator needs the zones.
+    if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];
+    // The names match node pools to their cluster. They are dropped after that.
+    if (str(block["name"])) attrs.cluster_name = str(block["name"]);
+    if (str(block["project"])) attrs.gke_project = str(block["project"]);
+    const inline = poolNames(block["node_pool"]);
+    if (inline) attrs.inline_node_pools = inline;
     return attrs;
   },
 
@@ -50,7 +69,12 @@ export const gcpExtractors: Record<string, AttributeExtractor> = {
     const autoscaling = firstBlock(block, "autoscaling");
     const attrs: ResourceAttributes = {};
     if (str(nodeConfig["machine_type"])) attrs.machine_type = str(nodeConfig["machine_type"]);
+    if (str(block["cluster"])) attrs.cluster = str(block["cluster"]);
+    if (str(block["name"])) attrs.pool_name = str(block["name"]);
+    if (str(block["project"])) attrs.gke_project = str(block["project"]);
     if (block["node_count"] !== undefined) attrs.node_count = num(block["node_count"]);
+    if (str(block["location"])) attrs.zone = str(block["location"]);
+    if (block["node_locations"] !== undefined) attrs.node_locations = block["node_locations"];
     if (autoscaling["min_node_count"] !== undefined)
       attrs.min_node_count = num(autoscaling["min_node_count"]);
     if (autoscaling["max_node_count"] !== undefined)

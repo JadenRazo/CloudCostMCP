@@ -1,4 +1,4 @@
-import { component } from "../pricing/policy.js";
+import { component, Unavailable } from "../pricing/policy.js";
 import type { ParsedResource } from "../types/resources.js";
 import { makeCostEstimate } from "./estimate-factory.js";
 import type { CloudProvider } from "../types/resources.js";
@@ -23,7 +23,10 @@ export function calculateElastiCacheCost(
   const notes: string[] = [];
   const breakdown: CostLineItem[] = [];
 
-  const nodeType = resource.attributes.instance_type ?? "cache.t3.micro";
+  // A node that joins a replication group takes its type from the group, which
+  // this tool cannot see. The type is declared or the node is left unpriced.
+  const nodeType = resource.attributes.instance_type;
+  if (!nodeType) throw new Unavailable("Declare the cache node type. None is assumed.");
   const numNodes = resource.attributes.node_count ?? 1;
   const engine = resource.attributes.engine ?? "redis";
 
@@ -133,7 +136,10 @@ export function calculateGcpRedisCost(
   const tier = (resource.attributes.tier ?? "BASIC").toLowerCase();
   const memorySizeGb = (resource.attributes.memory_size as number | undefined) ?? 1;
 
-  const normalizedTier = tier === "standard_ha" || tier === "standard" ? "standard_ha" : "basic";
+  // A declared tier is BASIC or STANDARD_HA. Other text is not priced as basic.
+  if (tier !== "basic" && tier !== "standard_ha")
+    throw new Unavailable("Cannot read the Memorystore tier. Set BASIC or STANDARD_HA.");
+  const normalizedTier = tier;
   const pricePerGbHour = component("GCP_REDIS_PRICES:" + normalizedTier);
 
   const totalMonthly = pricePerGbHour * memorySizeGb * MONTHLY_HOURS;

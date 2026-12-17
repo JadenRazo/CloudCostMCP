@@ -132,6 +132,36 @@ describe("estimateCost inputs", () => {
     );
   });
 
+  it("leaves a database unpriced while a variable it needs has no value", async () => {
+    const dbRows = [
+      rate("aws", "compute", "t3.large", 5),
+      rate("aws", "database", "db.r5.large", 8, "mysql"),
+      rate("aws", "storage", "gp3", 7),
+    ];
+    const content =
+      AWS() +
+      'variable "ha" {\n  type = bool\n}\nvariable "size" {\n  type = number\n}\n' +
+      'resource "aws_db_instance" "main" {\n  instance_class = "db.r5.large"\n  engine = "mysql"\n' +
+      "  allocated_storage = var.size\n  multi_az = var.ha\n}\n";
+    // Without values, Single-AZ and no storage would be a guess reported as complete.
+    const unset = await estimate(content, {}, { rows: dbRows });
+    expect(unset.total_monthly).toBeNull();
+    expect(unset.known_monthly).toBe(3650);
+    expect(unset.coverage.missing).toEqual([
+      {
+        resource_id: "aws_db_instance.main",
+        reason:
+          "Cannot read storage_size_gb, multi_az. Write a literal value or supply its variable.",
+      },
+    ]);
+    expect(unset.warnings).toContain(
+      'Resource "aws_db_instance.main" has storage_size_gb, multi_az that could not be read, so it is left unpriced. Write a literal value or supply its variable.',
+    );
+    const set = await estimate(content, { tfvars: "ha = true\nsize = 100\n" }, { rows: dbRows });
+    expect(set.coverage.complete).toBe(true);
+    expect(set.total_monthly).toBe(3650 + 8 * 730 * 2 + 700);
+  });
+
   it("returns a null total, not zero, for a configuration with nothing to price", async () => {
     const empty = await estimate('provider "aws" {\n  region = "us-east-1"\n}\n');
     expect(empty.total_monthly).toBeNull();

@@ -30,6 +30,8 @@ export interface ResourceAttributes {
   os?: string;
   tier?: string;
   sku?: string;
+  /** Cost inputs that were written but could not be read. The resource is left unpriced. */
+  unreadable?: string[];
   [key: string]: unknown;
 }
 

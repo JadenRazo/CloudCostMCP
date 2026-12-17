@@ -379,3 +379,64 @@ describe("format detector — Pulumi", () => {
     }
   });
 });
+
+describe("Pulumi values that cannot be read", () => {
+  const database = (inputs: Record<string, unknown>): PulumiResource => ({
+    urn: "urn:pulumi:prod::myproject::aws:rds/instance:Instance::main",
+    type: "aws:rds/instance:Instance",
+    id: "db-main",
+    inputs: { instanceClass: "db.t3.micro", engine: "mysql", ...inputs },
+  });
+
+  it("names a value that is not a number or a boolean, such as a secret", () => {
+    const warnings: string[] = [];
+    const secret = { "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270" };
+    const result = mapPulumiResource(
+      database({ allocatedStorage: 100, multiAz: secret }),
+      warnings,
+    );
+    expect(result?.attributes.unreadable).toEqual(["multi_az"]);
+    expect(result?.attributes.storage_size_gb).toBe(100);
+    expect(warnings).toEqual([
+      'Resource "db-main" has multi_az that could not be read, so it is left unpriced. Write a literal value or supply its variable.',
+    ]);
+  });
+
+  it("leaves a readable or absent value alone", () => {
+    const warnings: string[] = [];
+    const result = mapPulumiResource(database({ allocatedStorage: "100" }), warnings);
+    expect(result?.attributes.storage_size_gb).toBe(100);
+    expect(result?.attributes.unreadable).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe("Pulumi load balancer type", () => {
+  it("stores the declared type under the key the calculator reads", () => {
+    const result = mapPulumiResource(
+      {
+        urn: "urn:pulumi:prod::myproject::aws:lb/loadBalancer:LoadBalancer::edge",
+        type: "aws:lb/loadBalancer:LoadBalancer",
+        id: "edge",
+        inputs: { loadBalancerType: "network" },
+      },
+      [],
+    );
+    expect(result?.attributes.load_balancer_type).toBe("network");
+  });
+});
+
+describe("Pulumi database storage type", () => {
+  it("keeps the declared storage type", () => {
+    const result = mapPulumiResource(
+      {
+        urn: "urn:pulumi:prod::myproject::aws:rds/instance:Instance::db",
+        type: "aws:rds/instance:Instance",
+        id: "db",
+        inputs: { instanceClass: "db.t3.medium", engine: "mysql", storageType: "io1" },
+      },
+      [],
+    );
+    expect(result?.attributes.storage_type).toBe("io1");
+  });
+});

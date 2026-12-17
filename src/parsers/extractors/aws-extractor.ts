@@ -9,6 +9,7 @@ export const awsExtractors: Record<string, AttributeExtractor> = {
     if (str(block["instance_type"])) attrs.instance_type = str(block["instance_type"]);
     if (str(block["ami"])) attrs.ami = str(block["ami"]);
     if (str(block["availability_zone"])) attrs.availability_zone = str(block["availability_zone"]);
+    if (str(block["tenancy"])) attrs.tenancy = str(block["tenancy"]);
     if (root["volume_type"]) attrs.storage_type = str(root["volume_type"]);
     if (root["volume_size"] !== undefined) attrs.storage_size_gb = num(root["volume_size"]);
     if (root["iops"] !== undefined) attrs.iops = num(root["iops"]);
@@ -41,10 +42,9 @@ export const awsExtractors: Record<string, AttributeExtractor> = {
   },
 
   aws_s3_bucket(block) {
+    // A lifecycle rule's transition class is where objects go later. It is not
+    // the class the bucket's objects are stored in, so it is not read as one.
     const attrs: ResourceAttributes = {};
-    const lifecycle = firstBlock(block, "lifecycle_rule");
-    const transition = firstBlock(lifecycle, "transition");
-    if (str(transition["storage_class"])) attrs.storage_type = str(transition["storage_class"]);
     // Bucket name is useful for cost allocation
     if (str(block["bucket"])) attrs.bucket = str(block["bucket"]);
     return attrs;
@@ -131,6 +131,10 @@ export const awsExtractors: Record<string, AttributeExtractor> = {
       if (Array.isArray(arch) && arch.length > 0) {
         attrs.architecture = str(arch[0]);
       }
+      // Kept as written when it is not a list of strings, such as an unresolved
+      // variable, so the calculator does not price it as x86_64.
+      if (arch !== undefined && !(Array.isArray(arch) && arch.every((a) => typeof a === "string")))
+        attrs.architectures = arch;
     }
     if (str(block["runtime"])) attrs.runtime = str(block["runtime"]);
     return attrs;
@@ -141,6 +145,14 @@ export const awsExtractors: Record<string, AttributeExtractor> = {
     if (str(block["billing_mode"])) attrs.billing_mode = str(block["billing_mode"]);
     if (block["read_capacity"] !== undefined) attrs.read_capacity = num(block["read_capacity"]);
     if (block["write_capacity"] !== undefined) attrs.write_capacity = num(block["write_capacity"]);
+    // Counts and the declared class, never left undefined. The calculator does
+    // not price index capacity on a PROVISIONED table, replicas or other classes.
+    const indexes = block["global_secondary_index"];
+    if (indexes !== undefined)
+      attrs.global_secondary_index_count = Array.isArray(indexes) ? indexes.length : 1;
+    const replicas = block["replica"];
+    if (replicas !== undefined) attrs.replica_count = Array.isArray(replicas) ? replicas.length : 1;
+    if (str(block["table_class"])) attrs.table_class = str(block["table_class"]);
     return attrs;
   },
 
@@ -199,7 +211,8 @@ export const awsExtractors: Record<string, AttributeExtractor> = {
     if (str(block["name"])) attrs.api_name = str(block["name"]);
     const protocolType = str(block["protocol_type"]);
     if (protocolType) {
-      attrs.api_type = protocolType.toUpperCase() === "WEBSOCKET" ? "WEBSOCKET" : "HTTP";
+      // Kept as declared, so other text is not priced as HTTP.
+      attrs.api_type = protocolType.toUpperCase();
     } else {
       attrs.api_type = "HTTP";
     }

@@ -3,6 +3,8 @@ import type { ResourceInventory, ParsedResource } from "../../types/resources.js
 import type { ArmTemplate } from "./arm-types.js";
 import { mapArmResource } from "./arm-resource-mapper.js";
 import { logger } from "../../logger.js";
+import { REGION_DEFAULTS, chooseRegion, regionEvidence, regionOf } from "../region.js";
+import { sanitizeForMessage } from "../../util/sanitize.js";
 
 export class ArmParser implements IaCParser {
   readonly name = "ARM";
@@ -48,17 +50,26 @@ export class ArmParser implements IaCParser {
       warnings,
     );
 
-    // Detect region from parameters or resource locations
-    const region = detectRegion(resolvedParams, template.resources);
+    const declared = parameterRegion(resolvedParams);
+    const regions = regionEvidence();
 
     // Map resources
     const resources: ParsedResource[] = [];
     for (const armResource of template.resources) {
-      const parsed = mapArmResource(armResource, region, resolvedParams, file.path, warnings);
+      const parsed = mapArmResource(
+        armResource,
+        declared ?? REGION_DEFAULTS.azure,
+        resolvedParams,
+        file.path,
+        warnings,
+        regions,
+      );
       if (parsed) {
         resources.push(parsed);
       }
     }
+
+    const region = chooseRegion("azure", { declared, unreadable: false }, regions, warnings);
 
     // Build by_type counts
     const byType: Record<string, number> = {};
@@ -123,35 +134,21 @@ function resolveParameters(
     } else if (param.defaultValue !== undefined) {
       resolved[name] = param.defaultValue;
     } else {
-      warnings.push(`Parameter '${name}' has no default value and no override provided`);
+      warnings.push(
+        `Parameter '${sanitizeForMessage(name, 128)}' has no default value and no override provided`,
+      );
     }
   }
 
   return resolved;
 }
 
-/**
- * Detect Azure region from resolved parameters or resource locations.
- * Falls back to "eastus".
- */
-function detectRegion(
-  params: Record<string, unknown>,
-  resources: Array<{ location?: string }>,
-): string {
-  // Check common parameter names
+/** The region a location parameter holds, under its common names. */
+function parameterRegion(params: Record<string, unknown>): string | undefined {
   for (const key of ["location", "Location", "region", "Region"]) {
-    const val = params[key];
-    if (typeof val === "string" && val.length > 0 && !val.startsWith("[")) {
-      return val;
-    }
+    const value = params[key];
+    const region = typeof value === "string" ? regionOf("azure", "location", value) : undefined;
+    if (region) return region;
   }
-
-  // Check first resource with a concrete location
-  for (const r of resources) {
-    if (typeof r.location === "string" && r.location.length > 0 && !r.location.startsWith("[")) {
-      return r.location;
-    }
-  }
-
-  return "eastus";
+  return undefined;
 }

@@ -145,6 +145,16 @@ describe("gcpExtractors", () => {
       expect(attrs.data_cache_enabled).toBe(true);
     });
 
+    it("keeps the availability type as written, for the calculator to judge", () => {
+      const of = (availability_type: unknown) =>
+        extract({ settings: [{ tier: "db-n1-standard-1", availability_type }] }).availability_type;
+      expect(of("REGIONAL")).toBe("REGIONAL");
+      expect(of("${var.availability}")).toBe("${var.availability}");
+      expect(extract({ settings: [{ tier: "db-n1-standard-1" }] })).not.toHaveProperty(
+        "availability_type",
+      );
+    });
+
     it("should handle MySQL engine", () => {
       const block = {
         settings: [{ tier: "db-n1-standard-1" }],
@@ -242,6 +252,30 @@ describe("gcpExtractors", () => {
       expect(attrs.node_count).toBe(5);
       expect(attrs.min_node_count).toBe(2);
       expect(attrs.max_node_count).toBe(20);
+    });
+
+    it("keeps the location and the zones a per-zone node count applies to", () => {
+      const attrs = extract({
+        node_config: [{ machine_type: "e2-medium" }],
+        node_count: 1,
+        location: "us-central1",
+        node_locations: ["us-central1-a", "us-central1-b"],
+      });
+      expect(attrs.zone).toBe("us-central1");
+      expect(attrs.node_locations).toEqual(["us-central1-a", "us-central1-b"]);
+      expect(extract({ node_count: 1 })).not.toHaveProperty("node_locations");
+      const cluster = gcpExtractors["google_container_cluster"]({
+        initial_node_count: 1,
+        remove_default_node_pool: true,
+        location: "us-central1",
+        node_locations: "${var.zones}",
+      });
+      expect(cluster).toMatchObject({
+        node_count: 1,
+        remove_default_node_pool: true,
+        zone: "us-central1",
+        node_locations: "${var.zones}",
+      });
     });
 
     it("should handle missing autoscaling", () => {
@@ -555,6 +589,32 @@ describe("gcpExtractors", () => {
 
     it("should return empty for empty block", () => {
       expect(Object.keys(extract({})).length).toBe(0);
+    });
+  });
+
+  describe("google_storage_bucket", () => {
+    it("keeps the declared storage class", () => {
+      const attrs = gcpExtractors["google_storage_bucket"]({
+        name: "logs",
+        location: "US",
+        storage_class: "COLDLINE",
+      });
+      expect(attrs.storage_class).toBe("COLDLINE");
+      expect(attrs.location).toBe("US");
+      expect(gcpExtractors["google_storage_bucket"]({})).toEqual({});
+    });
+  });
+
+  describe("google_cloud_run_service limits", () => {
+    const service = (limits: unknown) => ({
+      template: [{ spec: [{ containers: [{ resources: [{ limits }] }] }] }],
+    });
+
+    it("reads limits written as a map argument or as a block", () => {
+      const extract = gcpExtractors["google_cloud_run_service"];
+      const written = { cpu: "2", memory: "1Gi" };
+      expect(extract(service(written))).toEqual(written);
+      expect(extract(service([written]))).toEqual(written);
     });
   });
 

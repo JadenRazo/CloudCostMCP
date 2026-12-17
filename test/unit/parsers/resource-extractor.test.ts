@@ -3,6 +3,7 @@ import {
   extractResources,
   detectRegionFromProviders,
 } from "../../../src/parsers/resource-extractor.js";
+import { parseTerraform } from "../../../src/parsers/index.js";
 
 // ---------------------------------------------------------------------------
 // detectRegionFromProviders
@@ -400,5 +401,169 @@ describe("extractResources", () => {
 
     const results = extractResources(hcl, {}, "main.tf");
     expect(results).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cost inputs that were written but cannot be read
+// ---------------------------------------------------------------------------
+
+describe("cost inputs that cannot be read", () => {
+  const extract = (
+    attributes: Record<string, unknown>,
+    variables: Record<string, unknown> = {},
+  ) => {
+    const warnings: string[] = [];
+    const [resource] = extractResources(
+      {
+        resource: {
+          aws_db_instance: {
+            main: [{ instance_class: "db.t3.micro", engine: "mysql", ...attributes }],
+          },
+        },
+      },
+      variables,
+      "main.tf",
+      {},
+      warnings,
+    );
+    return { attributes: resource.attributes, warnings };
+  };
+  const warning = (names: string) =>
+    `Resource "aws_db_instance.main" has ${names} that could not be read, so it is left unpriced. Write a literal value or supply its variable.`;
+
+  it("names an unset variable, a local and an expression instead of dropping them", () => {
+    for (const value of ["${var.ha}", "${local.is_prod}", '${var.env == "prod"}', "yes"]) {
+      const { attributes, warnings } = extract({ multi_az: value });
+      expect(attributes.unreadable).toEqual(["multi_az"]);
+      expect(warnings).toEqual([warning("multi_az")]);
+    }
+    const both = extract({ allocated_storage: "${var.size}", multi_az: "${var.ha}" });
+    expect(both.attributes.unreadable).toEqual(["storage_size_gb", "multi_az"]);
+    expect(both.warnings).toEqual([warning("storage_size_gb, multi_az")]);
+  });
+
+  it("reads the value once its variable is supplied", () => {
+    const { attributes, warnings } = extract(
+      { allocated_storage: "${var.size}", multi_az: "${var.ha}" },
+      { size: 100, ha: true },
+    );
+    expect(attributes).toMatchObject({ storage_size_gb: 100, multi_az: true });
+    expect(attributes.unreadable).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  it("reads a null argument, or a variable set to null, as not written", () => {
+    const { attributes, warnings } = extract(
+      { allocated_storage: "${var.size}", multi_az: null },
+      { size: null },
+    );
+    expect(attributes.unreadable).toBeUndefined();
+    expect(attributes.storage_size_gb).toBeUndefined();
+    expect(attributes.multi_az).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  it("does not hold a resource back for an input no calculator reads", () => {
+    const { attributes, warnings } = extract({ iops: "${var.iops}", allocated_storage: 20 });
+    expect(attributes.unreadable).toBeUndefined();
+    expect(attributes.storage_size_gb).toBe(20);
+    expect(warnings).toEqual([]);
+  });
+
+  it("marks every copy of a counted resource and warns once", () => {
+    const warnings: string[] = [];
+    const resources = extractResources(
+      { resource: { aws_ebs_volume: { data: [{ count: 2, size: "${var.size}", type: "gp3" }] } } },
+      {},
+      "main.tf",
+      {},
+      warnings,
+    );
+    expect(resources.map((r) => r.attributes.unreadable)).toEqual([
+      ["storage_size_gb"],
+      ["storage_size_gb"],
+    ]);
+    expect(warnings).toHaveLength(1);
+  });
+});
+
+describe("the region an estimate is priced in", () => {
+  const parse = (content: string) => parseTerraform([{ path: "main.tf", content }]);
+  const MORE_THAN_ONE =
+    "Resources declare more than one region. Every resource is priced in one region, so estimate each region on its own.";
+
+  it("uses the one location Azure resources declare, in either spelling", async () => {
+    const inventory = await parse(
+      'resource "azurerm_resource_group" "rg" {\n  name = "rg"\n  location = "West Europe"\n}\n' +
+        'resource "azurerm_managed_disk" "a" {\n  location = azurerm_resource_group.rg.location\n  disk_size_gb = 10\n}\n' +
+        'resource "azurerm_managed_disk" "b" {\n  location = "westeurope"\n  disk_size_gb = 10\n}\n',
+    );
+    expect(inventory.region).toBe("westeurope");
+    expect(inventory.parse_warnings).toEqual([]);
+  });
+
+  it("keeps the provider default and warns when resources declare several regions", async () => {
+    const inventory = await parse(
+      'resource "azurerm_managed_disk" "a" {\n  location = "westeurope"\n}\n' +
+        'resource "azurerm_managed_disk" "b" {\n  location = "eastus"\n}\n',
+    );
+    expect(inventory.region).toBe("eastus");
+    expect(inventory.parse_warnings).toEqual([MORE_THAN_ONE]);
+  });
+
+  it("prefers the provider block and warns about a resource placed elsewhere", async () => {
+    const provider = 'provider "aws" {\n  region = "us-east-1"\n}\n';
+    const same = await parse(
+      provider + 'resource "aws_ebs_volume" "v" {\n  availability_zone = "us-east-1a"\n}\n',
+    );
+    expect(same.region).toBe("us-east-1");
+    expect(same.parse_warnings).toEqual([]);
+    const elsewhere = await parse(
+      provider + 'resource "aws_ebs_volume" "v" {\n  availability_zone = "eu-west-1b"\n}\n',
+    );
+    expect(elsewhere.region).toBe("us-east-1");
+    expect(elsewhere.resources[0].region).toBe("eu-west-1");
+    expect(elsewhere.parse_warnings).toEqual([MORE_THAN_ONE]);
+  });
+
+  it("uses a zone's region when no provider block names one", async () => {
+    const aws = await parse(
+      'resource "aws_ebs_volume" "v" {\n  availability_zone = "ap-southeast-2c"\n}\n',
+    );
+    expect(aws.region).toBe("ap-southeast-2");
+    const gcp = await parse('resource "google_compute_disk" "d" {\n  zone = "europe-west4-b"\n}\n');
+    expect(gcp.region).toBe("europe-west4");
+    const none = await parse('resource "aws_ebs_volume" "v" {\n  size = 10\n}\n');
+    expect(none.region).toBe("us-east-1");
+    expect(none.parse_warnings).toEqual([]);
+  });
+
+  it("warns when the provider region is written but cannot be read", async () => {
+    const inventory = await parse(
+      'variable "region" {}\nprovider "aws" {\n  region = var.region\n}\n' +
+        'resource "aws_ebs_volume" "v" {\n  size = 10\n}\n',
+    );
+    expect(inventory.region).toBe("us-east-1");
+    expect(inventory.parse_warnings).toEqual([
+      "The region could not be read. Pass a region, write it as a literal or supply its variable.",
+    ]);
+  });
+});
+
+describe("a FIFO flag that cannot be read", () => {
+  it("leaves the topic unpriced instead of pricing a standard one", () => {
+    const warnings: string[] = [];
+    const [topic] = extractResources(
+      { resource: { aws_sns_topic: { events: [{ name: "events", fifo_topic: "${var.fifo}" }] } } },
+      {},
+      "main.tf",
+      {},
+      warnings,
+    );
+    expect(topic.attributes.unreadable).toEqual(["fifo_topic"]);
+    expect(warnings).toEqual([
+      'Resource "aws_sns_topic.events" has fifo_topic that could not be read, so it is left unpriced. Write a literal value or supply its variable.',
+    ]);
   });
 });

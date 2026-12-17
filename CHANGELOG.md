@@ -2,7 +2,7 @@
 
 Provider snapshots, history and fixed prices removed. Unknown totals become null, CLI partial results exit 2, and incomplete budget checks block. See docs/PRICING_MIGRATION.md.
 
-Not released. 2.0.0 is a proposal on a review branch; the rights questions in docs/PRICING_POLICY.md are unresolved.
+Not released. 2.0.0 is on main and is not published; the rights questions in docs/PRICING_POLICY.md are unresolved.
 
 - Prices come from your own `CLOUDCOST_RATES_FILE`, from live lookups you allow with `CLOUDCOST_LIVE`, or both. Nothing is bundled and nothing is requested by default.
 - Live lookups need no credentials for AWS and Azure and cover compute, block and object storage, NAT gateways, load balancers, the Kubernetes control plane and internet egress, including the default 100 GB egress line, plus RDS instances on AWS. Azure database instances need rows in the rates file. GCP live lookups cover Compute Engine with your own restricted key. Other services need rows in the rates file; each missing rate names the exact row.
@@ -10,9 +10,28 @@ Not released. 2.0.0 is a proposal on a review branch; the rights questions in do
 - A live rate's freshness is judged from when it was retrieved, and results report both `as_of` and `retrieved_at`. Local rates age from the file's `as_of` and stop being used after 45 days, or after `CLOUDCOST_RATES_MAX_AGE_DAYS` (1 to 365).
 - A VM root disk with a size and no declared type is priced as general purpose storage with a note, where it previously left the VM unpriced. A Kubernetes node count without a node type leaves the cluster unpriced with a message that says so. Node pool totals no longer round each node before multiplying.
 - An HTTP 429 from a provider is reported as a rate limit and is not retried. The unused retry helper is removed.
-- A live estimate prices RDS storage from the engine's own storage rate. Azure database storage needs a row in the rates file.
+- A live estimate prices RDS storage from the engine's own storage rate, and a Multi-AZ instance's storage from the Multi-AZ rate. Azure database storage needs a row in the rates file. With a rates file, Multi-AZ storage is charged once at the supplied rate and the result says so.
+- A database with no declared engine is left unpriced with a message to declare it, where it was priced as MySQL. Azure database resource types that name their engine use it. A database with no declared storage type is priced as gp3 and the result now says so.
+- `multi_az` is read as written. The text false, as a what-if change sends it, was read as true; a value that is neither true nor false now leaves the database unpriced.
+- A size, count or flag that is written but cannot be read, such as a Terraform variable with no value, a local, an expression or a CloudFormation reference, leaves its resource unpriced with a parser warning. It was dropped, and the default that took its place was reported as a complete price: a database with `multi_az = var.ha` was priced Single-AZ.
+- A Cloud SQL instance with regional availability is left unpriced, where it was priced as a zonal one. An ElastiCache node with no declared node type is left unpriced, where it was priced as cache.t3.micro.
+- A whole-value ARM parameter reference is resolved for a disk size, a server storage size and a node count.
+- An EKS node group or a GKE node pool is priced as its declared node count. It was priced as one node whatever the count. With no count and no autoscaling minimum it is left unpriced. GKE counts nodes per zone, so a GKE count is priced only where the zones can be read, and a GKE cluster whose default node pool is removed no longer prices that pool.
+- A load balancer type declared in CloudFormation or Pulumi is used. It was stored under a name the calculator did not read, so a network load balancer was priced as an application one.
+- No instance or machine type is assumed. A SageMaker endpoint, a Vertex AI endpoint, an OpenSearch domain or an Amazon MQ broker with none declared is left unpriced, where each was priced as a default size.
+- Left unpriced, where each was priced as something cheaper or different: dedicated tenancy, Service Bus Premium, an SNS FIFO topic, an Amazon MQ cluster deployment, a DynamoDB table with replicas, a non-standard table class or indexes on a PROVISIONED table, Cosmos DB in more than one region, and azurerm_lb and google_compute_forwarding_rule, which were priced as application load balancers.
+- A DynamoDB table with no declared billing mode is PROVISIONED, the provider default, where it was priced on demand. An EBS volume with no declared type is gp2, the provider default, where it was gp3. An App Service plan is priced as its declared instance count, where it was one instance. An S3 bucket is priced as STANDARD, where a lifecycle rule's transition class was read as the bucket's class.
+- The region an estimate is priced in can come from the resources. With no provider region, the one region that resources declare is used, so an Azure configuration whose resources name one location is priced there instead of in eastus. Resources in more than one region, or a region that cannot be read, add a parser warning and the estimate is incomplete. Passing the region settles an unread one, unless more than one region may be in use or the resources declare a different one. Plan, state, Pulumi and ARM inputs choose the region the same way, where they took the first resource's.
+- A Terraform plan or state file is read through the same per-type rules as configuration. It carried a short list of attributes, so a database class, a Lambda memory size or a billing mode was dropped.
+- count or for_each on a module, a local module with no readable files, an ARM copy loop, condition or nested resource, and extra AKS agent pools each add a parser warning. They were ignored silently.
+- A Cloud Storage bucket's storage class, Cloud Run limits written as a map, and an RDS storage type in CloudFormation or Pulumi are read. Each was dropped.
+- Tenancy, DynamoDB indexes, replicas and table class, Lambda architectures, FIFO queues, Cosmos DB locations and App Service capacity are read from CloudFormation, Pulumi and ARM inputs where those formats cover the resource. They were dropped. A CloudFormation condition adds a warning.
+- A plan that only deletes is priced in its own provider and region. It was priced as AWS in us-east-1.
+- A GKE node pool is matched to its own cluster, so one in a multi-zonal cluster is no longer priced for one zone. A cluster with node pools declared inside it is left unpriced. An AKS node pool is priced from Terraform.
+- A live lookup that finds or covers nothing names the rates-file row that would replace it.
 - An Azure egress answer with a duplicated tier, or with only the free allowance, leaves egress unpriced.
-- `CLOUDCOST_OFFLINE` also accepts on and off, and a value it does not understand keeps the process offline with a warning.
+- `CLOUDCOST_OFFLINE` also accepts on and off, and a value it does not understand, blank space included, keeps the process offline with a warning.
+- A `GCP_PRICING_API_KEY` shorter than eight characters is not treated as a key for redaction, so it cannot rewrite output.
 - A Cloud Run memory limit written as a plain byte count is read as bytes. It was read as 1,024 times too much memory.
 - FOCUS rows report the region a resource was priced in.
 - The build names the Node type definitions in `tsconfig.json`. Without that entry `npm ci`, `npm run check` and `npm run build` failed once the SQLite dependency that had pulled them in was removed.

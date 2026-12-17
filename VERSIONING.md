@@ -6,7 +6,7 @@ Starting with v1.0.0, CloudCostMCP follows [Semantic Versioning](https://semver.
 
 See [the migration guide](docs/PRICING_MIGRATION.md) for null totals, CLI status 2, offline configuration, missing-price errors, local-only direct rates and disabled history. The 1.x table below retains its tool names and input schemas.
 
-2.0.0 is a major version because output types change: `total_monthly` and `total_yearly` can be null, results carry `coverage`, bundled prices and price history are gone and the CLI gains exit status 2 for a partial result. Tool names, input schemas, both binaries and the documented CLI flags are unchanged. 2.0.0 is proposed on a review branch and is not published.
+2.0.0 is a major version because output types change: `total_monthly` and `total_yearly` can be null, results carry `coverage`, bundled prices and price history are gone and the CLI gains exit status 2 for a partial result. Tool names, input schemas, both binaries and the documented CLI flags are unchanged.
 
 Stable in 2.x, in addition to the list below: the rates file format (version 1), the `coverage` block (`complete`, `priced`, `requested`, `missing`), `known_monthly` and `known_yearly`, CLI exit statuses 0 (complete), 1 (failure) and 2 (partial), and the meaning of `CLOUDCOST_RATES_FILE`, `CLOUDCOST_LIVE`, `CLOUDCOST_OFFLINE` and `CLOUDCOST_MCP_DERIVED`. The set of rates a live lookup covers can grow in a minor release. The wording of missing-rate messages is not stable.
 
@@ -80,7 +80,7 @@ Before a tool or field is removed in a future major, it will be marked deprecate
 
 - The latest minor line receives security and bug fixes.
 - The previous minor line receives security fixes only, for 6 months after the next minor is released.
-- CVE reports: see [`SECURITY.md`](./SECURITY.md).
+- CVE reports: see [`SECURITY.md`](https://github.com/JadenRazo/CloudCostMCP/blob/main/SECURITY.md).
 
 ## Migration notes
 

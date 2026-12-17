@@ -6,6 +6,7 @@ import { PricingEngine } from "../../../src/pricing/pricing-engine.js";
 import { DEFAULT_CONFIG } from "../../../src/types/config.js";
 import { whatIf } from "../../../src/tools/what-if.js";
 import { tempDbPath } from "../../helpers/factories.js";
+import { rate, rated } from "../../helpers/rates.js";
 
 // Minimal Terraform fixture with two AWS instances and one EBS volume so that
 // each test has predictable resources to work with.
@@ -314,5 +315,46 @@ describe("whatIf", () => {
     expect(ebsDiff).toBeDefined();
     // 500 GB > 100 GB so the cost must increase.
     expect(ebsDiff!.delta_monthly).toBeGreaterThan(0);
+  });
+
+  it("turning multi_az off with the text false removes the second instance", async () => {
+    const { pricing, config } = rated([
+      rate("aws", "database", "db.r5.large", 8, "mysql"),
+      rate("aws", "storage", "gp3", 7),
+    ]);
+    const files = [
+      {
+        path: "main.tf",
+        content: [
+          'provider "aws" {',
+          '  region = "us-east-1"',
+          "}",
+          'resource "aws_db_instance" "main" {',
+          '  instance_class    = "db.r5.large"',
+          '  engine            = "mysql"',
+          "  allocated_storage = 100",
+          "  multi_az          = true",
+          "}",
+          "",
+        ].join("\n"),
+      },
+    ];
+    const result = await whatIf(
+      {
+        files,
+        changes: [
+          { resource_id: "aws_db_instance.main", attribute: "multi_az", new_value: "false" },
+        ],
+        provider: "aws",
+        region: "us-east-1",
+      },
+      pricing,
+      config,
+    );
+    // A change value is text or a number, never a boolean. One instance fewer
+    // is 8 an hour for 730 hours; the 100 GB of storage is unchanged.
+    expect(result.original_total_monthly).toBe(11680 + 700);
+    expect(result.total_delta_monthly).toBe(-5840);
+    expect(result.resource_diffs.map((d) => d.resource_id)).toEqual(["aws_db_instance.main"]);
   });
 });

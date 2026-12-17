@@ -3,10 +3,13 @@ import type { CloudProvider } from "../types/resources.js";
 import type { CloudCostConfig } from "../types/config.js";
 import type { PricingCache } from "./cache.js";
 import { RateBook, Unavailable, record, units, type Evidence, type Service } from "./policy.js";
-import { DATABASE_STORAGE, LiveRequests, bandCost } from "./live.js";
+import { DATABASE_MULTI_AZ, DATABASE_STORAGE, LiveRequests, bandCost } from "./live.js";
 import { logger } from "../logger.js";
 
 const PROVIDERS = ["aws", "azure", "gcp"] as const;
+// The live module cannot know the operator's row name, so its messages leave a
+// place for it.
+const SUPPLY = /Supply this (?:row|SKU) in CLOUDCOST_RATES_FILE\./;
 /**
  * Services with a live lookup per provider. Everything else, including every
  * component key not listed here, needs an operator-supplied row.
@@ -54,10 +57,12 @@ export class PricingEngine {
       logger.warn("Ignoring unknown CLOUDCOST_LIVE entries. Use aws, azure or gcp.", {
         count: unknown.length,
       });
-    const offline = (env.CLOUDCOST_OFFLINE ?? "").trim().toLowerCase();
-    this.offline = !["", "0", "false", "no", "off"].includes(offline);
-    // A value that is not understood must not leave lookups on when the
-    // operator meant to forbid them.
+    const raw = env.CLOUDCOST_OFFLINE ?? "";
+    const offline = raw.trim().toLowerCase();
+    // Unset or empty leaves lookups on. A value that is not understood, blank
+    // space included, must not leave them on when the operator meant to forbid
+    // them.
+    this.offline = raw !== "" && !["0", "false", "no", "off"].includes(offline);
     if (this.offline && !["1", "true", "yes", "on"].includes(offline))
       logger.warn("Unrecognised CLOUDCOST_OFFLINE value. Staying offline. Use true or false.");
     this.enabled = new Set(
@@ -125,14 +130,28 @@ export class PricingEngine {
             " in CLOUDCOST_RATES_FILE." +
             this.remedy(provider, service, capable),
         );
-      const quote = await this.requests.quote({
-        provider,
-        service,
-        sku: resource_type,
-        region,
-        variant: liveVariant ?? variant,
-        quantity,
-      });
+      const quote = await this.requests
+        .quote({
+          provider,
+          service,
+          sku: resource_type,
+          region,
+          variant: liveVariant ?? variant,
+          quantity,
+        })
+        .catch((error: unknown) => {
+          // A lookup that found or covers nothing names the row that replaces it.
+          if (error instanceof Unavailable && SUPPLY.test(error.message))
+            throw new Unavailable(
+              error.message.replace(
+                SUPPLY,
+                "Supply " +
+                  [provider, region, service, resource_type, variant].join("/") +
+                  " in CLOUDCOST_RATES_FILE.",
+              ),
+            );
+          throw error;
+        });
       // A tiered schedule becomes the average unit price for this quantity, so
       // quantity times unit price is the exact tiered cost.
       price = quantity ? bandCost(quote.bands, quantity) / quantity : quote.price;
@@ -180,13 +199,14 @@ export class PricingEngine {
       /**
        * Pass the size so tiered and size-stepped storage is priced correctly. For
        * a database's storage, name the engine: an operator row is still the plain
-       * storage row, and a live lookup asks for the database storage rate.
+       * storage row, and a live lookup asks for the database storage rate, which
+       * differs for a Multi-AZ instance.
        */
       getStoragePrice: (
         sku: string,
         region: string,
         sizeGb?: number,
-        use?: { database: string },
+        use?: { database: string; multiAz?: boolean },
       ) => {
         // An engine name that cannot be sent is one no live lookup covers.
         const engine =
@@ -196,7 +216,9 @@ export class PricingEngine {
         return this.lookup(provider, "storage", sku, region, "", {
           live: true,
           quantity: sizeGb,
-          liveVariant: use ? DATABASE_STORAGE + engine : undefined,
+          liveVariant: use
+            ? DATABASE_STORAGE + engine + (use.multiAz ? DATABASE_MULTI_AZ : "")
+            : undefined,
         });
       },
       getLoadBalancerPrice: (sku: string, region: string) =>

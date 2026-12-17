@@ -431,6 +431,7 @@ it("routes service calculators through exact regional component rows", () =>
       rows.push(
         { ...row, provider, service: "database", sku: "db.t3.micro", variant: "mysql" },
         { ...row, provider, service: "storage", sku: "gp3", unit: "GB-Mo" },
+        { ...row, provider, service: "storage", sku: "gp2", unit: "GB-Mo" },
       );
       const resources = services.map((type) => ({
         ...vm,
@@ -441,8 +442,22 @@ it("routes service calculators through exact regional component rows", () =>
           type === "azurerm_app_service_plan"
             ? { sku: "basic" }
             : type === "aws_db_instance"
-              ? { instance_class: "db.t3.micro" }
-              : {},
+              ? { instance_class: "db.t3.micro", engine: "mysql" }
+              : type === "aws_elasticache_cluster"
+                ? { instance_type: "cache.t3.micro" }
+                : type === "aws_dynamodb_table"
+                  ? { billing_mode: "PAY_PER_REQUEST" }
+                  : type === "aws_apigatewayv2_api"
+                    ? { api_type: "HTTP" }
+                    : type === "aws_opensearch_domain"
+                      ? { instance_type: "t3.medium.search" }
+                      : type === "aws_mq_broker"
+                        ? { instance_type: "mq.m5.large" }
+                        : type === "aws_sagemaker_endpoint"
+                          ? { instance_type: "ml.m5.large" }
+                          : type === "google_vertex_ai_endpoint"
+                            ? { machine_type: "n1-standard-4" }
+                            : {},
       }));
       const result = await new CostEngine(make(rows), DEFAULT_CONFIG).calculateBreakdown(
         resources,

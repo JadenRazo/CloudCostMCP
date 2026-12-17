@@ -6,6 +6,30 @@ import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { mapInstance } from "../mapping/instance-mapper.js";
 import { mapStorageType } from "../mapping/storage-mapper.js";
 import { logger } from "../logger.js";
+import { Unavailable } from "../pricing/policy.js";
+
+// Resource types that name their engine.
+const IMPLIED_ENGINE: Record<string, string> = {
+  azurerm_postgresql_flexible_server: "postgres",
+  azurerm_mysql_flexible_server: "mysql",
+  azurerm_mssql_database: "mssql",
+};
+
+/**
+ * Reads multi_az as written. A what-if change or a parser can leave text here,
+ * and text must not turn Multi-AZ on merely by being non-empty.
+ */
+function readMultiAz(value: unknown): boolean {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return true;
+  const text =
+    typeof value === "string" || typeof value === "number"
+      ? String(value).trim().toLowerCase()
+      : "";
+  if (text === "true" || text === "1") return true;
+  if (text === "false" || text === "0") return false;
+  throw new Unavailable("Cannot read multi_az. Set it to true or false.");
+}
 
 // AWS RDS instance classes use the "db." prefix. For spec-based mapping to
 // Azure/GCP we strip the prefix, find the nearest compute equivalent, and
@@ -43,12 +67,29 @@ export async function calculateDatabaseCost(
     resource.attributes.tier ??
     "";
 
-  const isMultiAz = Boolean(resource.attributes.multi_az);
+  const isMultiAz = readMultiAz(resource.attributes.multi_az);
+  // Cloud SQL regional availability bills a standby, which is not modeled.
+  // Anything but ZONAL, an unresolved value included, is not priced as zonal.
+  const availability: unknown = resource.attributes.availability_type;
+  if (
+    availability !== undefined &&
+    availability !== null &&
+    (typeof availability !== "string" || availability.trim().toUpperCase() !== "ZONAL")
+  )
+    throw new Unavailable(
+      "Cloud SQL regional availability is not priced. Only ZONAL instances are.",
+    );
   const allocatedStorageGb =
     (resource.attributes.allocated_storage as number | undefined) ??
     resource.attributes.storage_size_gb ??
     0;
-  const engine = resource.attributes.engine ?? "MySQL";
+  // The engine is declared, or the resource type implies it. It is never
+  // guessed: a replica or a restored database takes its engine from a source
+  // this tool cannot see, and engines are not priced alike.
+  const engine =
+    (typeof resource.attributes.engine === "string" ? resource.attributes.engine.trim() : "") ||
+    IMPLIED_ENGINE[resource.type] ||
+    "";
 
   // Map instance class to target provider equivalent.
   // Strip the "db." prefix for AWS classes before feeding into the generic
@@ -94,6 +135,9 @@ export async function calculateDatabaseCost(
       `No DB instance mapping found for ${sourceInstanceClass} (${resource.provider} -> ${targetProvider}); using source class`,
     );
   }
+
+  if (!engine && effectiveInstance)
+    throw new Unavailable("Declare the database engine. None is assumed.");
 
   // Fetch DB price.
   const dbPrice = await pricingEngine
@@ -148,15 +192,24 @@ export async function calculateDatabaseCost(
     const storageType = declaredType
       ? (mapStorageType(declaredType, resource.provider, targetProvider) ?? declaredType)
       : (mapStorageType("gp3", "aws", targetProvider) ?? "gp3");
+    if (!declaredType) notes.push(`No database storage type declared; ${storageType} assumed`);
     const storagePrice = await pricingEngine
       .getProvider(targetProvider)
-      .getStoragePrice(storageType, targetRegion, allocatedStorageGb, { database: engine });
+      .getStoragePrice(storageType, targetRegion, allocatedStorageGb, {
+        database: engine,
+        multiAz: isMultiAz,
+      });
 
     if (storagePrice) {
-      if (storagePrice.attributes?.pricing_source === "local")
+      if (storagePrice.attributes?.pricing_source === "local") {
         notes.push(
           `DB storage priced at the ${storageType} block storage rate; database-specific storage rates are not modeled`,
         );
+        if (isMultiAz)
+          notes.push(
+            "Multi-AZ enabled: storage is priced once at the supplied rate, with no Multi-AZ adjustment",
+          );
+      }
       storageMonthlyCost = storagePrice.price_per_unit * allocatedStorageGb;
       noteAssumption(notes, storagePrice);
       breakdown.push({

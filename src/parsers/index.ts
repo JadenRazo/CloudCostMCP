@@ -2,7 +2,14 @@ import { dirname, isAbsolute, normalize, sep } from "node:path";
 import type { CloudProvider, ResourceInventory, ParsedResource } from "../types/index.js";
 import { parseHclToJson } from "./hcl-parser.js";
 import { resolveVariables } from "./variable-resolver.js";
-import { extractResources, detectRegionFromProviders } from "./resource-extractor.js";
+import {
+  extractResources,
+  detectRegionFromProviders,
+  providerRegion,
+  aliasRegions,
+} from "./resource-extractor.js";
+import { REGION_DEFAULTS, chooseRegion, regionEvidence } from "./region.js";
+import { settleGkeNodes } from "./gke.js";
 import { resolveModules, mergeHclJsons } from "./module-resolver.js";
 import { logger } from "../logger.js";
 
@@ -21,12 +28,6 @@ export { detectFormat, getParser, registerParser, listParsers } from "./format-d
 // ---------------------------------------------------------------------------
 // Provider + region inference
 // ---------------------------------------------------------------------------
-
-const PROVIDER_DEFAULTS: Record<CloudProvider, string> = {
-  aws: "us-east-1",
-  azure: "eastus",
-  gcp: "us-central1",
-};
 
 /**
  * Heuristically determine the primary provider from a set of parsed resources.
@@ -120,7 +121,7 @@ export async function parseTerraform(
     logger.warn("No files were successfully parsed");
     return {
       provider: "aws",
-      region: PROVIDER_DEFAULTS["aws"],
+      region: REGION_DEFAULTS.aws,
       resources: [],
       total_count: 0,
       by_type: {},
@@ -144,9 +145,10 @@ export async function parseTerraform(
 
   // Step 5: Extract resources from each file
   const allResources: ParsedResource[] = [];
+  const regions = regionEvidence(aliasRegions(combined, variables));
   for (const { path, json } of parsedJsons) {
     try {
-      const resources = extractResources(json, variables, path, defaultRegions, warnings);
+      const resources = extractResources(json, variables, path, defaultRegions, warnings, regions);
       allResources.push(...resources);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -170,7 +172,15 @@ export async function parseTerraform(
       (parsedJsons.length > 0 ? deriveModuleBasePath(parsedJsons[0].path) : process.cwd());
 
     try {
-      const moduleResources = await resolveModules(combined, moduleBasePath, variables, warnings);
+      const moduleResources = await resolveModules(
+        combined,
+        moduleBasePath,
+        variables,
+        warnings,
+        0,
+        undefined,
+        regions,
+      );
       allResources.push(...moduleResources);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -181,7 +191,13 @@ export async function parseTerraform(
 
   // Step 7: Build inventory
   const dominantProvider = inferDominantProvider(allResources);
-  const dominantRegion = defaultRegions[dominantProvider] ?? PROVIDER_DEFAULTS[dominantProvider];
+  const dominantRegion = chooseRegion(
+    dominantProvider,
+    providerRegion(combined, dominantProvider, variables),
+    regions,
+    warnings,
+  );
+  settleGkeNodes(allResources);
 
   const byType: Record<string, number> = {};
   for (const r of allResources) {

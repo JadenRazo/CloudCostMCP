@@ -4,6 +4,7 @@ import type { CloudProvider } from "../types/resources.js";
 import type { CloudCostConfig } from "../types/config.js";
 import type { PricingEngine } from "../pricing/pricing-engine.js";
 import { parseTerraformState } from "../parsers/terraform/state-parser.js";
+import { forRegion } from "../parsers/region.js";
 import { parseTerraform } from "../parsers/index.js";
 import { mapRegion } from "../mapping/region-mapper.js";
 import { CostEngine } from "../calculator/cost-engine.js";
@@ -96,7 +97,7 @@ export async function compareActual(
   // -------------------------------------------------------------------------
   // Parse state → actual inventory
   // -------------------------------------------------------------------------
-  const stateInventory = parseTerraformState(params.state_json);
+  const stateInventory = forRegion(parseTerraformState(params.state_json), params.region);
   warnings.push(...stateInventory.parse_warnings);
 
   const targetProvider: CloudProvider = params.provider ?? stateInventory.provider;
@@ -143,7 +144,10 @@ export async function compareActual(
   // Planned costs from HCL files (optional)
   // -------------------------------------------------------------------------
   if (params.files && params.files.length > 0) {
-    const plannedInventory = await parseTerraform(params.files, params.tfvars);
+    const plannedInventory = forRegion(
+      await parseTerraform(params.files, params.tfvars),
+      params.region,
+    );
     warnings.push(...plannedInventory.parse_warnings);
 
     const plannedProvider: CloudProvider = params.provider ?? plannedInventory.provider;

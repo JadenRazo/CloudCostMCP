@@ -180,6 +180,26 @@ describe("compute", () => {
   });
 });
 
+describe("compute tenancy", () => {
+  const rows = [rate("aws", "compute", "t3.large", 5)];
+
+  it("prices default tenancy and leaves dedicated tenancy unpriced", async () => {
+    const shared = await price(
+      rated(rows),
+      resource("aws_instance", { instance_type: "t3.large", tenancy: "default" }),
+    );
+    expect(shared.estimate.monthly_cost).toBe(3650);
+    for (const tenancy of ["dedicated", "host", "${var.tenancy}"]) {
+      const result = await price(
+        rated(rows),
+        resource("aws_instance", { instance_type: "t3.large", tenancy }),
+      );
+      expect(result.estimate).toBeUndefined();
+      expect(result.missing).toBe("Dedicated tenancy is not priced. Only default tenancy is.");
+    }
+  });
+});
+
 describe("database", () => {
   const rows = [
     rate("aws", "database", "db.r5.large", 8, "mysql"),
@@ -204,8 +224,12 @@ describe("database", () => {
       },
     ]);
     expect((await price(rated(rows), db({ engine: "postgres" }))).estimate.monthly_cost).toBe(2920);
-    // No engine declared: MySQL.
-    expect((await price(rated(rows), db({}))).estimate.monthly_cost).toBe(5840);
+    // No engine declared, as on a replica or a restored database: not guessed.
+    for (const attributes of [{}, { engine: " " }, { engine: "" }]) {
+      const undeclared = await price(rated(rows), db(attributes));
+      expect(undeclared.missing).toBe("Declare the database engine. None is assumed.");
+      expect(undeclared.breakdown.coverage?.complete).toBe(false);
+    }
     const other = await price(rated(rows), db({ engine: "oracle-ee" }));
     expect(other.missing).toMatch(/^Supply aws\/us-east-1\/database\/db\.r5\.large\/oracle-ee in /);
   });
@@ -222,6 +246,23 @@ describe("database", () => {
     expect(estimate.notes).toContain("Multi-AZ enabled: instance cost multiplied by 2");
   });
 
+  it("reads multi_az as written, so the text false is not Multi-AZ", async () => {
+    // A what-if change arrives as text or a number.
+    for (const value of ["true", " TRUE ", "1", 1]) {
+      const on = await price(rated(rows), db({ engine: "mysql", multi_az: value }));
+      expect(on.estimate.monthly_cost, String(value)).toBe(11680);
+    }
+    for (const value of ["false", "False", "0", 0, false, null, undefined]) {
+      const off = await price(rated(rows), db({ engine: "mysql", multi_az: value }));
+      expect(off.estimate.monthly_cost, String(value)).toBe(5840);
+      expect(off.estimate.notes.join(" "), String(value)).not.toMatch(/Multi-AZ/);
+    }
+    for (const value of ["maybe", "", "${var.ha}", 2]) {
+      const unknown = await price(rated(rows), db({ engine: "mysql", multi_az: value }));
+      expect(unknown.missing, String(value)).toBe("Cannot read multi_az. Set it to true or false.");
+    }
+  });
+
   it("adds allocated storage at the block storage rate and names the assumption", async () => {
     const { estimate } = await price(rated(rows), db({ engine: "mysql", storage_size_gb: 100 }));
     expect(estimate.monthly_cost).toBe(5840 + 700);
@@ -235,16 +276,51 @@ describe("database", () => {
     expect(estimate.notes).toContain(
       "DB storage priced at the gp3 block storage rate; database-specific storage rates are not modeled",
     );
+    // A supplied row carries no Multi-AZ rate, so the storage is not adjusted and the result says so.
+    const multi = await price(
+      rated(rows),
+      db({ engine: "mysql", storage_size_gb: 100, multi_az: true }),
+    );
+    expect(multi.estimate.monthly_cost).toBe(11680 + 700);
+    const unadjusted =
+      "Multi-AZ enabled: storage is priced once at the supplied rate, with no Multi-AZ adjustment";
+    expect(multi.estimate.notes).toContain(unadjusted);
+    expect(estimate.notes).not.toContain(unadjusted);
+    expect(estimate.notes).toContain("No database storage type declared; gp3 assumed");
     const declared = await price(
       rated(rows),
       db({ engine: "mysql", allocated_storage: 10, storage_type: "io1" }),
     );
     expect(declared.estimate.monthly_cost).toBe(5840 + 90);
+    expect(declared.estimate.notes.join(" ")).not.toMatch(/storage type declared/);
     const unpriced = await price(
       rated(rows),
       db({ engine: "mysql", storage_size_gb: 10, storage_type: "st1" }),
     );
     expect(unpriced.missing).toMatch(/^Supply aws\/us-east-1\/storage\/st1\/ in /);
+  });
+
+  it("does not price a regional Cloud SQL instance as a zonal one", async () => {
+    const zonal = await price(rated(rows), db({ engine: "mysql" }));
+    for (const availability_type of ["ZONAL", " zonal "]) {
+      const same = await price(rated(rows), db({ engine: "mysql", availability_type }));
+      expect(same.estimate.monthly_cost).toBe(zonal.estimate.monthly_cost);
+    }
+    for (const availability_type of ["REGIONAL", "${var.availability}", "", 1]) {
+      const regional = await price(rated(rows), db({ engine: "mysql", availability_type }));
+      expect(regional.estimate).toBeUndefined();
+      expect(regional.missing).toBe(
+        "Cloud SQL regional availability is not priced. Only ZONAL instances are.",
+      );
+    }
+  });
+
+  it("takes the engine from a resource type that names it", async () => {
+    const { estimate } = await price(
+      rated([rate("azure", "database", "Standard_D2s_v3", 2, "postgres")]),
+      resource("azurerm_postgresql_flexible_server", { instance_type: "Standard_D2s_v3" }),
+    );
+    expect(estimate.monthly_cost).toBe(1460);
   });
 
   it("does not price a database without an instance class", async () => {
@@ -294,10 +370,22 @@ describe("storage", () => {
         monthly_cost: 10,
       },
     ]);
-    const unsized = await price(rated(rows), resource("aws_ebs_volume", {}));
+    const unsized = await price(rated(rows), resource("aws_ebs_volume", { storage_type: "gp3" }));
     expect(unsized.estimate.monthly_cost).toBe(4);
     expect(unsized.estimate.notes).toEqual([
       "No storage size specified; defaulting to 8 GB for block volume",
+    ]);
+  });
+
+  it("prices an EBS volume of undeclared type as gp2, the provider default, and says so", async () => {
+    const untyped = resource("aws_ebs_volume", { storage_size_gb: 20 });
+    const unrated = await price(rated(rows), untyped);
+    expect(unrated.estimate).toBeUndefined();
+    expect(unrated.missing).toMatch(/^Supply aws\/us-east-1\/storage\/gp2\/ in /);
+    const { estimate } = await price(rated([...rows, rate("aws", "storage", "gp2", 2)]), untyped);
+    expect(estimate.monthly_cost).toBe(40);
+    expect(estimate.notes).toEqual([
+      "No volume type declared; priced as gp2, from the provider default gp2",
     ]);
   });
 
@@ -414,6 +502,24 @@ describe("network", () => {
     const gwlb = await price(rated(rows), resource("aws_lb", { load_balancer_type: "gateway" }));
     expect(gwlb.missing).toMatch(/^Supply aws\/us-east-1\/load-balancer\/gateway\/ in /);
   });
+
+  it("does not price a load balancer of unread type as an application one", async () => {
+    const azure = [...rows, rate("azure", "load-balancer", "application", 2)];
+    const gateway = await price(rated(azure), resource("azurerm_application_gateway", {}));
+    expect(gateway.estimate.monthly_cost).toBe(1460);
+    for (const type of ["azurerm_lb", "google_compute_forwarding_rule"]) {
+      const result = await price(
+        rated([...azure, rate("gcp", "load-balancer", "application", 2)]),
+        resource(type, {}),
+      );
+      expect(result.estimate).toBeUndefined();
+      expect(result.missing).toBe(
+        "This load balancer's type cannot be read. It is not priced as an application load balancer.",
+      );
+    }
+    const unread = await price(rated(rows), resource("aws_lb", { load_balancer_type: "" }));
+    expect(unread.missing).toBe("Cannot read the load balancer type.");
+  });
 });
 
 describe("kubernetes", () => {
@@ -479,6 +585,135 @@ describe("kubernetes", () => {
     );
     expect(unrated.missing).toMatch(/^Supply aws\/us-east-1\/compute\/m5\.large\/ in /);
   });
+
+  it("prices a node group as its declared node count, never as one node", async () => {
+    const five = await price(
+      rated(rows),
+      resource("aws_eks_node_group", {
+        instance_type: "t3.large",
+        node_count: 5,
+        min_node_count: 1,
+      }),
+    );
+    expect(five.estimate.monthly_cost).toBe(5 * 1460);
+    expect(five.estimate.breakdown).toEqual([
+      {
+        description: "5x t3.large compute (730h/month)",
+        unit: "Hrs",
+        quantity: 3650,
+        unit_price: 2,
+        monthly_cost: 7300,
+      },
+    ]);
+    expect(five.estimate.notes).toContain("5 nodes priced");
+    const minimum = await price(
+      rated(rows),
+      resource("aws_eks_node_group", {
+        instance_type: "t3.large",
+        min_node_count: 2,
+        max_node_count: 6,
+      }),
+    );
+    expect(minimum.estimate.monthly_cost).toBe(2920);
+    expect(minimum.estimate.notes).toEqual(
+      expect.arrayContaining([
+        "Node count not declared; priced at the autoscaling minimum of 2",
+        "Autoscaling above this count is not priced",
+      ]),
+    );
+    const zero = await price(
+      rated(rows),
+      resource("aws_eks_node_group", { instance_type: "t3.large", node_count: 0 }),
+    );
+    expect(zero.estimate.monthly_cost).toBe(0);
+  });
+
+  it("does not assume a node count, a node type or a fractional node", async () => {
+    const none = await price(
+      rated(rows),
+      resource("aws_eks_node_group", { instance_type: "t3.large" }),
+    );
+    expect(none.estimate).toBeUndefined();
+    expect(none.missing).toBe("Declare the node count. None is assumed.");
+    const half = await price(
+      rated(rows),
+      resource("aws_eks_node_group", { instance_type: "t3.large", node_count: 2.5 }),
+    );
+    expect(half.missing).toBe("Cannot read the node count. Set a whole number.");
+    const untyped = await price(rated(rows), resource("aws_eks_node_group", { node_count: 3 }));
+    expect(untyped.missing).toBe("Missing compute instance type. Resolve attributes.");
+  });
+
+  it("prices GKE nodes per zone, and only when the zones can be read", async () => {
+    const gke = [
+      rate("gcp", "kubernetes", "standard", 1),
+      rate("gcp", "compute", "e2-standard-2", 2),
+    ];
+    const pool = (attributes: object) =>
+      price(
+        rated(gke),
+        resource("google_container_node_pool", {
+          machine_type: "e2-standard-2",
+          node_count: 2,
+          ...attributes,
+        }),
+      );
+    const zonal = await pool({ zone: "us-central1-a" });
+    expect(zonal.estimate.monthly_cost).toBe(2 * 1460);
+    const spread = await pool({
+      zone: "us-central1",
+      node_locations: ["us-central1-a", "us-central1-b", "us-central1-c"],
+    });
+    expect(spread.estimate.monthly_cost).toBe(6 * 1460);
+    expect(spread.estimate.notes).toContain("6 nodes priced: 2 in each of 3 zones");
+    const unreadable =
+      "GKE counts nodes per zone and the zones cannot be read here. Use a zonal cluster, or set node_locations on the node pool.";
+    for (const attributes of [
+      { zone: "us-central1" },
+      {},
+      { zone: "us-central1-a", node_locations: "${var.zones}" },
+      { zone: "us-central1", node_locations: [] },
+    ]) {
+      const regional = await pool(attributes);
+      expect(regional.estimate).toBeUndefined();
+      expect(regional.missing).toBe(unreadable);
+    }
+    // A cluster's own node count is per zone too, and a removed default pool has no nodes.
+    const cluster = (attributes: object) =>
+      price(
+        rated(gke),
+        resource("google_container_cluster", {
+          machine_type: "e2-standard-2",
+          node_count: 1,
+          ...attributes,
+        }),
+      );
+    expect((await cluster({ zone: "us-central1-a" })).estimate.monthly_cost).toBe(730 + 1460);
+    expect((await cluster({ zone: "us-central1" })).missing).toBe(unreadable);
+    // A zonal cluster's node_locations is the zones added to its own.
+    const added = await cluster({
+      zone: "us-central1-a",
+      node_locations: ["us-central1-b", "us-central1-c"],
+    });
+    expect(added.estimate.monthly_cost).toBe(730 + 3 * 1460);
+    const none = await cluster({ zone: "us-central1-a", node_locations: [] });
+    expect(none.estimate.monthly_cost).toBe(730 + 1460);
+    expect((await cluster({ zone: "us-central1-a", inline_node_pools: true })).missing).toBe(
+      "Node pools declared inside a GKE cluster are not priced. Declare each as google_container_node_pool.",
+    );
+    expect((await cluster({ node_count: undefined })).missing).toBe(
+      "Declare the node count. None is assumed.",
+    );
+    const bare = await price(rated(gke), resource("google_container_cluster", {}));
+    expect(bare.estimate.notes).toContain(
+      "No nodes are declared on the cluster; only the control plane is priced",
+    );
+    const removed = await cluster({ zone: "us-central1", remove_default_node_pool: true });
+    expect(removed.estimate.monthly_cost).toBe(730);
+    expect(removed.estimate.notes).toContain(
+      "Default node pool removed; nodes are priced on their node pools",
+    );
+  });
 });
 
 describe("internet egress", () => {
@@ -529,5 +764,47 @@ describe("internet egress", () => {
     );
     expect(unknown.estimate).toBeUndefined();
     expect(unknown.missing).toMatch(/^Supply aws\/us-east-1\/component\/EGRESS_GB\/ in /);
+  });
+});
+
+describe("inputs a parser could not read", () => {
+  const rows = [
+    rate("aws", "database", "db.t3.micro", 2, "mysql"),
+    rate("aws", "storage", "gp3", 7),
+  ];
+  const reason = (names: string) =>
+    "Cannot read " + names + ". Write a literal value or supply its variable.";
+
+  it("leaves the resource unpriced and names the inputs, whatever its type", async () => {
+    const database = await price(
+      rated(rows),
+      resource("aws_db_instance", {
+        instance_type: "db.t3.micro",
+        engine: "mysql",
+        unreadable: ["storage_size_gb", "multi_az"],
+      }),
+    );
+    expect(database.estimate).toBeUndefined();
+    expect(database.missing).toBe(reason("storage_size_gb, multi_az"));
+    expect(database.breakdown.coverage?.complete).toBe(false);
+    const volume = await price(
+      rated(rows),
+      resource("aws_ebs_volume", { storage_type: "gp3", unreadable: ["storage_size_gb"] }),
+    );
+    expect(volume.estimate).toBeUndefined();
+    expect(volume.missing).toBe(reason("storage_size_gb"));
+  });
+
+  it("repeats attribute names only, and ignores an empty list", async () => {
+    const odd = await price(
+      rated(rows),
+      resource("aws_ebs_volume", { storage_type: "gp3", unreadable: ["<b>x</b>", 7] }),
+    );
+    expect(odd.missing).toBe(reason("a cost input"));
+    const none = await price(
+      rated(rows),
+      resource("aws_ebs_volume", { storage_type: "gp3", storage_size_gb: 10, unreadable: [] }),
+    );
+    expect(none.estimate.monthly_cost).toBe(70);
   });
 });

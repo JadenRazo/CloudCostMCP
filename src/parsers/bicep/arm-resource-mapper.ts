@@ -1,6 +1,8 @@
 import type { ParsedResource } from "../../types/resources.js";
-import { num as asNumber } from "../extractors/helpers.js";
+import { reader, noteUnreadable, type Reader } from "../extractors/helpers.js";
 import type { ArmResource } from "./arm-types.js";
+import { sanitizeForMessage } from "../../util/sanitize.js";
+import { noteRegion, regionEvidence, type RegionEvidence } from "../region.js";
 
 /** Map from ARM resource type (case-insensitive key) to internal Terraform-style type. */
 const ARM_TYPE_MAP: Record<string, string> = {
@@ -31,18 +33,45 @@ export function mapArmResource(
   parameters: Record<string, unknown>,
   filePath: string,
   warnings: string[],
+  regions: RegionEvidence = regionEvidence(),
 ): ParsedResource | null {
   const internalType = ARM_TYPE_MAP[resource.type.toLowerCase()];
   if (!internalType) {
-    warnings.push(`Unsupported ARM resource type: ${resource.type} (${resource.name})`);
+    warnings.push(
+      `Unsupported ARM resource type: ${sanitizeForMessage(resource.type, 128)} (${sanitizeForMessage(resource.name, 128)})`,
+    );
     return null;
   }
 
-  const props = resource.properties ?? {};
-  const resolvedLocation = resolveParam(resource.location, parameters);
-  const effectiveRegion = typeof resolvedLocation === "string" ? resolvedLocation : region;
+  // None of these is evaluated, and each changes how many resources exist.
+  const name = sanitizeForMessage(String(resource.name), 128);
+  if (resource.copy !== undefined)
+    warnings.push(
+      `ARM resource "${name}" uses a copy loop, which is not applied. It is counted once.`,
+    );
+  if (resource.condition !== undefined && resource.condition !== true)
+    warnings.push(`ARM resource "${name}" has a condition, which is not evaluated. It is counted.`);
+  if (Array.isArray(resource.resources) && resource.resources.length > 0)
+    warnings.push(`ARM resource "${name}" has nested resources, which are not read.`);
+  const pools = (resource.properties ?? {}).agentPoolProfiles;
+  if (Array.isArray(pools) && pools.length > 1)
+    warnings.push(
+      `ARM resource "${name}" declares ${pools.length} agent pools. Only the first is priced.`,
+    );
 
-  const attributes = extractAttributes(resource.type.toLowerCase(), props, resource, parameters);
+  const props = resource.properties ?? {};
+  const location = resolveParam(resource.location, parameters);
+  const effectiveRegion = noteRegion("azure", { location }, regions) ?? region;
+
+  const inputs = reader();
+  const attributes = extractAttributes(
+    resource.type.toLowerCase(),
+    props,
+    resource,
+    parameters,
+    inputs,
+  );
+  noteUnreadable(attributes, inputs.unreadable, resource.name, warnings);
 
   return {
     id: resource.name,
@@ -70,11 +99,30 @@ function resolveParam(value: unknown, parameters: Record<string, unknown>): unkn
   return value;
 }
 
+/** Cosmos DB capability names. EnableServerless changes how the account is billed. */
+function capabilityNames(
+  value: unknown,
+  parameters: Record<string, unknown>,
+  inputs: Reader,
+): unknown[] | undefined {
+  const resolved = resolveParam(value, parameters);
+  if (resolved === undefined || resolved === null) return undefined;
+  const names = (Array.isArray(resolved) ? resolved : [resolved]).map((entry: unknown) =>
+    entry && typeof entry === "object"
+      ? resolveParam((entry as Record<string, unknown>).name, parameters)
+      : undefined,
+  );
+  if (names.some((name) => typeof name !== "string" || name.startsWith("[")))
+    inputs.unreadable.push("capabilities");
+  return names;
+}
+
 function extractAttributes(
   armTypeLower: string,
   props: Record<string, unknown>,
   resource: ArmResource,
   parameters: Record<string, unknown>,
+  inputs: Reader,
 ): Record<string, unknown> {
   switch (armTypeLower) {
     case "microsoft.compute/virtualmachines": {
@@ -90,7 +138,10 @@ function extractAttributes(
       const diskProps = props;
       return {
         sku: resource.sku?.name,
-        storage_size_gb: asNumber(diskProps.diskSizeGB),
+        storage_size_gb: inputs.number(
+          "storage_size_gb",
+          resolveParam(diskProps.diskSizeGB, parameters),
+        ),
       };
     }
 
@@ -98,7 +149,10 @@ function extractAttributes(
       const storage = props.storage as Record<string, unknown> | undefined;
       return {
         sku: resource.sku?.name,
-        storage_size_gb: asNumber(storage?.storageSizeGB),
+        storage_size_gb: inputs.number(
+          "storage_size_gb",
+          resolveParam(storage?.storageSizeGB, parameters),
+        ),
       };
     }
 
@@ -128,7 +182,11 @@ function extractAttributes(
       const pools = props.agentPoolProfiles as Array<Record<string, unknown>> | undefined;
       const firstPool = pools?.[0];
       return {
-        node_count: asNumber(firstPool?.count),
+        node_count: inputs.number("node_count", resolveParam(firstPool?.count, parameters)),
+        min_node_count: inputs.number(
+          "min_node_count",
+          resolveParam(firstPool?.minCount, parameters),
+        ),
         vm_size: typeof firstPool?.vmSize === "string" ? firstPool.vmSize : undefined,
       };
     }
@@ -137,6 +195,7 @@ function extractAttributes(
       return {
         sku: resource.sku?.name,
         tier: resource.sku?.tier,
+        capacity: inputs.number("capacity", resolveParam(resource.sku?.capacity, parameters)),
       };
 
     case "microsoft.web/sites":
@@ -161,6 +220,11 @@ function extractAttributes(
       const dbProps = props;
       return {
         kind: resource.kind,
+        // Each region is billed. An expression is kept as written, and not priced.
+        geo_location_count: Array.isArray(dbProps.locations)
+          ? dbProps.locations.length
+          : dbProps.locations,
+        capabilities: capabilityNames(dbProps.capabilities, parameters, inputs),
         database_account_offer_type:
           typeof dbProps.databaseAccountOfferType === "string"
             ? dbProps.databaseAccountOfferType

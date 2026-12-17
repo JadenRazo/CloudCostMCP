@@ -44,14 +44,22 @@ export async function calculateStorageCost(
   const block = isBlockStorage(resource);
 
   // Resolve storage type from attributes.
-  const sourceStorageType =
+  const declaredType =
     resource.attributes.storage_type ??
     (resource.attributes.type as string | undefined) ??
-    (resource.attributes.storage_class as string | undefined) ??
-    (block ? "gp3" : "STANDARD");
+    (resource.attributes.storage_class as string | undefined);
+  // An EBS volume with no declared type is gp2, the provider's default.
+  const ebsDefault = block && !declaredType && resource.type === "aws_ebs_volume";
+  const sourceStorageType = declaredType ?? (block ? (ebsDefault ? "gp2" : "gp3") : "STANDARD");
 
   const mappedStorageType =
     mapStorageType(sourceStorageType, resource.provider, targetProvider) ?? sourceStorageType;
+  if (block && !declaredType)
+    notes.push(
+      ebsDefault
+        ? `No volume type declared; priced as ${mappedStorageType}, from the provider default gp2`
+        : `No volume type declared; ${mappedStorageType} assumed`,
+    );
 
   // Resolve size.
   let sizeGb =

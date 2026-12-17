@@ -8,6 +8,17 @@ import type { TerraformPlan, ResourceChange } from "./plan-types.js";
 import { logger } from "../../logger.js";
 import { safeJsonParse } from "../safe-json.js";
 import { sanitizeForMessage } from "../../util/sanitize.js";
+import { typedAttributes } from "../resource-extractor.js";
+import {
+  REGION_DEFAULTS,
+  chooseRegion,
+  noteAlias,
+  noteRegion,
+  regionEvidence,
+  regionOf,
+  type ProviderRegion,
+} from "../region.js";
+import { settleGkeNodes } from "../gke.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -42,6 +53,7 @@ const PROVIDER_MAP: Record<string, CloudProvider> = {
   aws: "aws",
   azurerm: "azure",
   google: "gcp",
+  "google-beta": "gcp",
 };
 
 function detectProviderFromName(providerName: string): CloudProvider {
@@ -52,47 +64,61 @@ function detectProviderFromName(providerName: string): CloudProvider {
 }
 
 // ---------------------------------------------------------------------------
-// Region detection from resource attributes
+// Provider regions from the plan's configuration
 // ---------------------------------------------------------------------------
 
-const DEFAULT_REGIONS: Record<CloudProvider, string> = {
-  aws: "us-east-1",
-  azure: "eastus",
-  gcp: "us-central1",
-};
+type Json = Record<string, unknown>;
+const object = (value: unknown): Json =>
+  value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
 
-function detectRegion(attrs: Record<string, unknown> | null, provider: CloudProvider): string {
-  if (!attrs) return DEFAULT_REGIONS[provider];
+/**
+ * The region in one provider_config entry: a constant, or one root variable. A
+ * variable in a module's own entry is the module's, and its value is not here.
+ */
+function configuredRegion(plan: TerraformPlan, entry: Json, provider: CloudProvider) {
+  const written = object(entry.expressions).region;
+  if (written === undefined) return { unreadable: false };
+  const { constant_value: constant, references } = object(written);
+  const variable =
+    entry.module_address === undefined &&
+    Array.isArray(references) &&
+    references.length === 1 &&
+    typeof references[0] === "string"
+      ? /^var\.([\w-]+)$/.exec(references[0])?.[1]
+      : undefined;
+  const value = constant ?? (variable ? object(object(plan.variables)[variable]).value : undefined);
+  const region = typeof value === "string" ? regionOf(provider, "region", value) : undefined;
+  return region ? { declared: region, unreadable: false } : { unreadable: true };
+}
 
-  // AWS: check availability_zone, strip the trailing letter to get region
-  if (provider === "aws") {
-    const az = typeof attrs["availability_zone"] === "string" ? attrs["availability_zone"] : null;
-    if (az) {
-      // e.g. "us-east-1a" -> "us-east-1"
-      return az.replace(/[a-z]$/, "");
+/** The default provider region, and those of other configurations resources use. */
+function planRegions(plan: TerraformPlan, provider: CloudProvider) {
+  const configuration = object(plan.configuration);
+  let main: ProviderRegion = { unreadable: false };
+  const others = new Map<string, ProviderRegion>();
+  for (const [key, value] of Object.entries(object(configuration.provider_config))) {
+    const entry = object(value);
+    if (PROVIDER_MAP[String(entry.name)] !== provider) continue;
+    const region = configuredRegion(plan, entry, provider);
+    // Resources have to name google-beta, as they do an alias.
+    const named = entry.alias !== undefined || entry.name === "google-beta";
+    if (!named && entry.module_address === undefined) {
+      if (region.declared || region.unreadable) main = region;
+    } else others.set(key, region);
+  }
+
+  const evidence = regionEvidence(others);
+  const visit = (module: Json, depth: number): void => {
+    for (const entry of Array.isArray(module.resources) ? module.resources : []) {
+      const resource = object(entry);
+      if (resource.mode !== "data") noteAlias(provider, resource.provider_config_key, evidence);
     }
-    const region = typeof attrs["region"] === "string" ? attrs["region"] : null;
-    if (region) return region;
-  }
-
-  // Azure: check location
-  if (provider === "azure") {
-    const loc = typeof attrs["location"] === "string" ? attrs["location"] : null;
-    if (loc) return loc;
-  }
-
-  // GCP: check zone (strip suffix) or region
-  if (provider === "gcp") {
-    const zone = typeof attrs["zone"] === "string" ? attrs["zone"] : null;
-    if (zone) {
-      const parts = zone.split("-");
-      return parts.length > 2 ? parts.slice(0, -1).join("-") : zone;
-    }
-    const region = typeof attrs["region"] === "string" ? attrs["region"] : null;
-    if (region) return region;
-  }
-
-  return DEFAULT_REGIONS[provider];
+    if (depth < 10)
+      for (const call of Object.values(object(module.module_calls)))
+        visit(object(object(call).module), depth + 1);
+  };
+  visit(object(configuration.root_module), 0);
+  return { main, evidence };
 }
 
 // ---------------------------------------------------------------------------
@@ -126,7 +152,8 @@ function extractAttributes(attrs: Record<string, unknown>): ResourceAttributes {
   const result: ResourceAttributes = {};
 
   for (const key of ATTRIBUTE_KEYS) {
-    if (attrs[key] !== undefined && attrs[key] !== null) {
+    // Scalars only: a nested block is read by the resource type's extractor.
+    if (attrs[key] !== undefined && typeof attrs[key] !== "object") {
       (result as Record<string, unknown>)[key] = attrs[key];
     }
   }
@@ -166,15 +193,16 @@ function buildResource(
   rc: ResourceChange,
   attrs: Record<string, unknown>,
   provider: CloudProvider,
-  region: string,
 ): ParsedResource {
   return {
     id: rc.address,
     type: rc.type,
     name: rc.name,
     provider,
-    region,
-    attributes: extractAttributes(attrs),
+    // Settled with the rest of the inventory, once the whole plan is read.
+    region: REGION_DEFAULTS[provider],
+    // The resource type's own extractor reads what a configuration would give.
+    attributes: { ...extractAttributes(attrs), ...typedAttributes(rc.type, attrs) },
     tags: extractTags(attrs),
     source_file: "plan.json",
   };
@@ -206,7 +234,22 @@ function classifyAction(actions: string[]): "create" | "update" | "delete" | "re
 // Build inventory helper
 // ---------------------------------------------------------------------------
 
-function buildInventory(resources: ParsedResource[], warnings: string[]): ResourceInventory {
+interface PlanResource {
+  resource: ParsedResource;
+  values: Json;
+}
+
+/**
+ * One side of a plan. Both sides are priced in one region, so the provider and
+ * region come from the whole plan. A plan that only deletes has an empty after.
+ */
+function buildInventory(
+  plan: TerraformPlan,
+  built: PlanResource[],
+  other: PlanResource[],
+): ResourceInventory {
+  const resources = built.map((entry) => entry.resource);
+  const warnings: string[] = [];
   const byType: Record<string, number> = {};
   for (const r of resources) {
     byType[r.type] = (byType[r.type] ?? 0) + 1;
@@ -214,8 +257,8 @@ function buildInventory(resources: ParsedResource[], warnings: string[]): Resour
 
   // Infer dominant provider
   const providerCounts: Partial<Record<CloudProvider, number>> = {};
-  for (const r of resources) {
-    providerCounts[r.provider] = (providerCounts[r.provider] ?? 0) + 1;
+  for (const { resource } of built.length > 0 ? built : other) {
+    providerCounts[resource.provider] = (providerCounts[resource.provider] ?? 0) + 1;
   }
   let dominant: CloudProvider = "aws";
   let max = 0;
@@ -226,10 +269,20 @@ function buildInventory(resources: ParsedResource[], warnings: string[]): Resour
     }
   }
 
-  // Pick the region from the first resource of the dominant provider,
-  // falling back to the default.
-  const dominantResource = resources.find((r) => r.provider === dominant);
-  const region = dominantResource?.region ?? DEFAULT_REGIONS[dominant];
+  const { main, evidence } = planRegions(plan, dominant);
+  for (const { resource, values } of built) {
+    if (resource.provider === dominant)
+      resource.region =
+        noteRegion(dominant, values, evidence) ?? main.declared ?? REGION_DEFAULTS[dominant];
+    else
+      resource.region =
+        noteRegion(resource.provider, values, evidence) ?? REGION_DEFAULTS[resource.provider];
+  }
+  for (const { resource, values } of other)
+    if (resource.provider === dominant) noteRegion(dominant, values, evidence);
+  // With no resources on this side there is nothing here to warn about.
+  const region = chooseRegion(dominant, main, evidence, resources.length > 0 ? warnings : []);
+  settleGkeNodes(resources, true);
 
   return {
     provider: dominant,
@@ -263,10 +316,9 @@ export function parseTerraformPlan(planJson: string): PlanAnalysis {
     throw new Error("Invalid plan JSON: missing or non-array resource_changes field");
   }
 
-  const beforeResources: ParsedResource[] = [];
-  const afterResources: ParsedResource[] = [];
+  const before: PlanResource[] = [];
+  const after: PlanResource[] = [];
   const changes: PlanResourceChange[] = [];
-  const warnings: string[] = [];
 
   const summary = {
     creates: 0,
@@ -280,18 +332,16 @@ export function parseTerraformPlan(planJson: string): PlanAnalysis {
     const provider = detectProviderFromName(rc.provider_name);
     const action = classifyAction(rc.change.actions);
 
-    // Determine region from whichever side is non-null, preferring after
-    const region =
-      detectRegion(rc.change.after, provider) || detectRegion(rc.change.before, provider);
-
     // Build before resource if there are before attributes (existing infra)
     if (rc.change.before) {
-      beforeResources.push(buildResource(rc, rc.change.before, provider, region));
+      const values = rc.change.before;
+      before.push({ resource: buildResource(rc, values, provider), values });
     }
 
     // Build after resource if there are after attributes (planned infra)
     if (rc.change.after) {
-      afterResources.push(buildResource(rc, rc.change.after, provider, region));
+      const values = rc.change.after;
+      after.push({ resource: buildResource(rc, values, provider), values });
     }
 
     changes.push({
@@ -327,8 +377,8 @@ export function parseTerraformPlan(planJson: string): PlanAnalysis {
   });
 
   return {
-    before: buildInventory(beforeResources, warnings),
-    after: buildInventory(afterResources, warnings),
+    before: buildInventory(plan, before, after),
+    after: buildInventory(plan, after, before),
     changes,
     summary,
   };
