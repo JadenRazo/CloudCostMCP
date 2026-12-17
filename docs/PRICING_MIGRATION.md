@@ -140,15 +140,15 @@ To go back, pin the last 1.x version exactly ("@jadenrazo/cloudcost-mcp": "1.2.3
 
 ## What was tested
 
-Checked on 2026-12-16 on Linux x64, from `npm ci` against the lockfile. The tests use invented rates and synthetic provider responses and never contact a provider.
+Checked on 2026-12-17 on Linux x64, from `npm ci` against the lockfile. The tests use invented rates and synthetic provider responses and never contact a provider.
 
 | Command | Node 24.15.0 |
 | --- | --- |
-| npm ci | passed on this lockfile; not repeated for the last commits, which do not change it |
+| npm ci | passed |
 | npm run check | passed |
 | npm run build | passed |
-| npm test | 66 files and 1266 tests passed |
-| npm run test:coverage | passed: statements 90.91%, branches 84.14%, functions 93.01%, lines 91.8% |
+| npm test | 66 files and 1269 tests passed |
+| npm run test:coverage | passed: statements 90.94%, branches 84.17%, functions 93.02%, lines 91.81% |
 | npm run verify:package | passed: 27 files reviewed |
 
 `npm run verify:package` packs the archive, scans every file in it, installs it into an empty project and there runs `cloudcost --help`, `cloudcost-mcp`, `npm exec --offline -- cloudcost --help` and an MCP SDK session that initializes, lists the 12 tools and calls one. The test suite also feeds the scanner seeded bad archives (an unapproved file, rate tables in a bundle or a document, a key-like string, a changed mapping, a symlink, a second shebang, a changed command name) and requires each to be refused.
