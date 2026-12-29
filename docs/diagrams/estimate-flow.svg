@@ -1,0 +1,170 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1060" width="1600" height="1060" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">From infrastructure code to a cost estimate</title>
+<desc id="d">An MCP client or the command line sends infrastructure files. They are parsed into a list of resources and matched to other clouds. Each price comes from the operator's own rates file, or from an exact live lookup at AWS, Azure or Google that the operator allowed. If every price is found the report has totals and a ranking. If not, totals stay empty and the missing rows are named.</desc>
+<defs>
+<marker id="m-request" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+<path d="M0 0L10 5L0 10z" fill="#33475b">
+</path>
+</marker>
+<marker id="m-alert" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+<path d="M0 0L10 5L0 10z" fill="#c02617">
+</path>
+</marker>
+</defs>
+<rect width="1600" height="1060" fill="#ffffff">
+</rect>
+<text x="40" y="50" font-size="30" font-weight="700" fill="#1b2430" text-anchor="start">From infrastructure code to a cost estimate</text>
+<text x="40" y="78" font-size="17" font-weight="400" fill="#4a5866" text-anchor="start">Version 2.0.0, drawn from the source. It ships no price list, and a missing price is never counted as zero.</text>
+<rect x="40" y="112" width="1520" height="266" rx="6" fill="#f2f8fd" stroke="#2f6fbd" stroke-width="2">
+</rect>
+<text x="56" y="137" font-size="16" font-weight="700" fill="#1d5aa3" text-anchor="start">1. Read the code</text>
+<text x="56" y="157" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">on your computer, files are only read</text>
+<rect x="40" y="418" width="1520" height="316" rx="6" fill="#f7f4fc" stroke="#7d63b8" stroke-width="2">
+</rect>
+<text x="56" y="443" font-size="16" font-weight="700" fill="#5b419b" text-anchor="start">2. Find every price</text>
+<text x="56" y="463" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">no provider is contacted unless you allow it</text>
+<rect x="424" y="604" width="736" height="112" rx="6" fill="none" stroke="#7d8998" stroke-width="2" stroke-dasharray="6 4">
+</rect>
+<rect x="40" y="774" width="1520" height="250" rx="6" fill="#f2f8f0" stroke="#3c8a3c" stroke-width="2">
+</rect>
+<text x="56" y="799" font-size="16" font-weight="700" fill="#2c6f2c" text-anchor="start">3. Answer</text>
+<text x="56" y="819" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">the command line and the MCP server share one engine</text>
+<path d="M340,224L382,224Q390,224 390,232L390,264Q390,272 398,272L440,272" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M340,320L382,320Q390,320 390,312L390,280Q390,272 398,272L440,272" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M770,272L830,272" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M1160,272L1220,272" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M800,378L800,418" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M340,532L1280,532" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M200,574L200,618" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M340,660L424,660" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M1160,630L1212,630Q1220,630 1220,622L1220,562Q1220,554 1228,554L1280,554" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M1160,660L1280,660" fill="none" stroke="#c02617" stroke-width="2.2" marker-end="url(#m-alert)">
+</path>
+<path d="M800,734L800,774" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M340,924L420,924" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M700,924L742,924Q750,924 750,916L750,880Q750,872 758,872L800,872" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M700,924L742,924Q750,924 750,932L750,960Q750,968 758,968L800,968" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M1200,872L1232,872Q1240,872 1240,880L1240,916Q1240,924 1248,924L1280,924" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<path d="M1200,968L1232,968Q1240,968 1240,960L1240,932Q1240,924 1248,924L1280,924" fill="none" stroke="#33475b" stroke-width="2.2" marker-end="url(#m-request)">
+</path>
+<rect x="60" y="184" width="280" height="80" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<image href="data:image/svg+xml;base64,PHN2ZyBmaWxsPSIjMDAwMDAwIiByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU+TW9kZWwgQ29udGV4dCBQcm90b2NvbDwvdGl0bGU+PHBhdGggZD0iTTEzLjg1IDBhNC4xNiA0LjE2IDAgMCAwLTIuOTUgMS4yMTdMMS40NTYgMTAuNjZhLjgzNS44MzUgMCAwIDAgMCAxLjE4LjgzNS44MzUgMCAwIDAgMS4xOCAwbDkuNDQyLTkuNDQyYTIuNDkgMi40OSAwIDAgMSAzLjU0MSAwIDIuNDkgMi40OSAwIDAgMSAwIDMuNTQxTDguNTkgMTIuOTdsLS4xLjFhLjgzNS44MzUgMCAwIDAgMCAxLjE4LjgzNS44MzUgMCAwIDAgMS4xOCAwbC4xLS4wOTggNy4wMy03LjAzNGEyLjQ5IDIuNDkgMCAwIDEgMy41NDIgMGwuMDQ5LjA1YTIuNDkgMi40OSAwIDAgMSAwIDMuNTRsLTguNTQgOC41NGExLjk2IDEuOTYgMCAwIDAgMCAyLjc1NWwxLjc1MyAxLjc1M2EuODM1LjgzNSAwIDAgMCAxLjE4IDAgLjgzNS44MzUgMCAwIDAgMC0xLjE4bC0xLjc1My0xLjc1M2EuMjY2LjI2NiAwIDAgMSAwLS4zOTRsOC41NC04LjU0YTQuMTg1IDQuMTg1IDAgMCAwIDAtNS45bC0uMDUtLjA1YTQuMTYgNC4xNiAwIDAgMC0yLjk1LTEuMjE4Yy0uMiAwLS40MDEuMDItLjYuMDQ4YTQuMTcgNC4xNyAwIDAgMC0xLjE3LTMuNTUyQTQuMTYgNC4xNiAwIDAgMCAxMy44NSAwbTAgMy4zMzNhLjg0Ljg0IDAgMCAwLS41OS4yNDVMNi4yNzUgMTAuNTZhNC4xODYgNC4xODYgMCAwIDAgMCA1LjkwMiA0LjE4NiA0LjE4NiAwIDAgMCA1LjkwMiAwTDE5LjE2IDkuNDhhLjgzNS44MzUgMCAwIDAgMC0xLjE4LjgzNS44MzUgMCAwIDAtMS4xOCAwbC02Ljk4NSA2Ljk4NGEyLjQ5IDIuNDkgMCAwIDEtMy41NCAwIDIuNDkgMi40OSAwIDAgMSAwLTMuNTRsNi45ODMtNi45ODVhLjgzNS44MzUgMCAwIDAgMC0xLjE4Ljg0Ljg0IDAgMCAwLS41OS0uMjQ1Ii8+PC9zdmc+" x="72" y="206" width="36" height="36">
+</image>
+<text x="120" y="220.5" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">MCP client</text>
+<text x="120" y="241.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">calls one of 12 tools</text>
+<rect x="60" y="280" width="280" height="80" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48cGF0aCBmaWxsPSIjMjkzMTM4IiBkPSJNMTEyLjIwNSAyNi4xMjkgNzEuOCAyLjE0MkExNS4zMjYgMTUuMzI2IDAgMCAwIDY0LjAwNSAwYy0yLjY4OCAwLTUuMzg2LjcxNy03Ljc5NiAyLjE1MkwxNS43OTUgMjYuMTRDMTAuOTc2IDI4Ljk5OSA4IDM0LjI4OSA4IDQwLjAxOHY0Ny45NzVjMCA1LjcyOSAyLjk2NyAxMS4wMTkgNy43OTYgMTMuODc4TDU2LjIgMTI1Ljg1OEExNS4xOTMgMTUuMTkzIDAgMCAwIDYzLjk5NSAxMjhhMTUuMzIgMTUuMzIgMCAwIDAgNy43OTYtMi4xNDJsNDAuNDE0LTIzLjk4N2M0LjgxOS0yLjg2IDcuNzk2LTguMTYgNy43OTYtMTMuODc4VjQwLjAwN2MwLTUuNzE4LTIuOTY3LTExLjAxOS03Ljc5Ni0xMy44Nzh6bS0zMS4yOSA3NC45MDcuMDYzIDMuNDQ4YzAgLjQxOC0uMjY3Ljg4OS0uNTg4IDEuMDZsLTIuMDQ2IDEuMTc4Yy0uMzIxLjE2LS42LS4wMzItLjYtLjQ1bC0uMDMyLTMuMzk0Yy0xLjc0NS43MjgtMy41MjMuOS00LjY0Ny40NS0uMjE0LS4wODYtLjMxLS4zOTctLjIyNS0uNzZsLjczOS0zLjExN2MuMDY0LS4yNDYuMTkzLS40OTMuMzY0LS42NDNhLjcyNi43MjYgMCAwIDEgLjE5My0uMTM5Yy4xMTctLjA2NC4yMzUtLjA3NS4zMzItLjAzMiAxLjIyLjQwNyAyLjc3My4yMTQgNC4yNzItLjUzNSAxLjkwNy0uOTY0IDMuMTgtMi45MTMgMy4xNi00Ljg0LS4wMjItMS43NTctLjk2NC0yLjQ3NC0zLjI2Ny0yLjQ5Ni0yLjkzNC4wMS01LjY3NS0uNTY3LTUuNzE4LTQuODk0LS4wMzItMy41NTUgMS44MS03LjI2IDQuNzQ0LTkuNTk1bC0uMDMyLTMuNDhjMC0uNDI4LjI1Ny0uOS41ODktMS4wN2wxLjk4LTEuMjY0Yy4zMjItLjE2MS42LjA0Mi42LjQ2bC4wMzMgMy40OGMxLjQ1Ni0uNTc4IDIuNzItLjczOCAzLjg2NS0uNDcuMjQ3LjA2My4zNjQuNDA2LjI1Ny44MDJsLS43NyAzLjA4NGExLjM3MiAxLjM3MiAwIDAgMS0uMzU0LjYyMi44MjUuODI1IDAgMCAxLS4yMDMuMTVjLS4xMDguMDUzLS4yMDQuMDY0LS4zLjA1My0uNTI1LS4xMTgtMS43NjctLjM4NS0zLjcyNy42LTIuMDU2IDEuMDM4LTIuNzczIDIuODI3LTIuNzYzIDQuMTU1LjAyMiAxLjU4NS44MjUgMi4wNjYgMy42MyAyLjExIDMuNzM4LjA2MyA1LjM0NCAxLjY5MSA1LjM4NyA1LjQ1LjA1MyAzLjY4NC0xLjkxNyA3LjY1Ny00LjkzNyAxMC4wNzd6bTI4LjIwNi02NC43ODdMNzAuODkgNTkuODZjLTQuNzY1IDIuNzg0LTguMjc4IDUuOTExLTguMjg4IDExLjY2MnY0Ny4xMDdjMCAzLjQzNyAxLjM5MiA1LjY2NSAzLjUyMyA2LjMxOGExMi44MSAxMi44MSAwIDAgMS0yLjEyLjIwNGMtMi4yMzkgMC00LjQ0NS0uNjEtNi4zODMtMS43NTdMMTcuMjE5IDk5LjQwOGMtMy45NTEtMi4zNDUtNi40MDMtNi43MjUtNi40MDMtMTEuNDI2VjQwLjAwN2MwLTQuNyAyLjQ1Mi05LjA4IDYuNDAzLTExLjQyNkw1Ny42MzQgNC41OTRhMTIuNTU1IDEyLjU1NSAwIDAgMSA2LjM4Mi0xLjc1NmMyLjIzOCAwIDQuNDQ0LjYxIDYuMzgyIDEuNzU2bDQwLjQxNSAyMy45ODdjMy4zMyAxLjk4MSA1LjU3OSA1LjM5NyA2LjIxIDkuMjQyLTEuMzYtMi44Ni00LjM4LTMuNjMtNy45MDItMS41NzR6Ii8+PHBhdGggZmlsbD0iIzRmYTg0NyIgZD0ibTEwMS42MTQgOTIuNjE5LTEwLjA2NiA2LjAxOGMtLjI2OC4xNi0uNDYuMzMyLS40Ni42NTN2Mi42MzVjMCAuMzIuMjE0LjQ2LjQ4MS4zbDEwLjIxNi02LjIxMmMuMjY4LS4xNi4zMS0uNDUuMzEtLjc3di0yLjMyNGMwLS4zMjItLjIxMy0uNDUtLjQ4MS0uM3oiLz48L3N2Zz4=" x="72" y="302" width="36" height="36">
+</image>
+<text x="120" y="316.5" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Terminal</text>
+<text x="120" y="337.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">runs the cloudcost command</text>
+<rect x="440" y="220" width="330" height="104" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48ZyBmaWxsLXJ1bGU9ImV2ZW5vZGQiPjxwYXRoIGQ9Ik03Ny45NDEgNDQuNXYzNi44MzZMNDYuMzI0IDYyLjkxOFYyNi4wODJ6bTAgMCIgZmlsbD0iIzVjNGVlNSIvPjxwYXRoIGQ9Ik04MS40MSA4MS4zMzZsMzEuNjMzLTE4LjQxOFYyNi4wODJMODEuNDEgNDQuNXptMCAwIiBmaWxsPSIjNDA0MGIyIi8+PHBhdGggZD0iTTExLjI0MiA0Mi4zNkw0Mi44NiA2MC43NzZWMjMuOTQxTDExLjI0MiA1LjUyM3ptMCAwTTc3Ljk0MSA4NS4zNzVMNDYuMzI0IDY2Ljk1N3YzNi44MmwzMS42MTcgMTguNDE4em0wIDAiIGZpbGw9IiM1YzRlZTUiLz48L2c+PC9zdmc+" x="452" y="253" width="38" height="38">
+</image>
+<text x="502" y="259" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Parse the files</text>
+<text x="502" y="280" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">Terraform, OpenTofu, ARM,</text>
+<text x="502" y="299" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">CloudFormation, Pulumi</text>
+<rect x="830" y="220" width="330" height="104" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<text x="845" y="259" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Build a resource list</text>
+<text x="845" y="280" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">fill in variables and modules,</text>
+<text x="845" y="299" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">warn about what is unclear</text>
+<rect x="1220" y="220" width="320" height="104" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<text x="1235" y="259" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Match the clouds</text>
+<text x="1235" y="280" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">region, machine size and storage,</text>
+<text x="1235" y="299" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">when you compare providers</text>
+<rect x="60" y="490" width="280" height="84" rx="6" fill="#fff3e4" stroke="#b4530a" stroke-width="2.2">
+</rect>
+<text x="75" y="528.5" font-size="16.5" font-weight="700" fill="#994505" text-anchor="start">Your rates file</text>
+<text x="75" y="549.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">your row always wins</text>
+<rect x="60" y="618" width="280" height="84" rx="6" fill="#fff9e0" stroke="#a37a00" stroke-width="2.2">
+</rect>
+<text x="75" y="656.5" font-size="16.5" font-weight="700" fill="#7a5b00" text-anchor="start">Live lookup</text>
+<text x="75" y="677.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">off unless you name a cloud</text>
+<rect x="440" y="618" width="224" height="84" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<image href="data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KCTxwYXRoIGZpbGw9IiMyNTJmM2UiIGQ9Ik0zNi4zNzkgNTMuNjRjMCAxLjU2LjE2OCAyLjgyNS40NjUgMy43NS4zMzYuOTI2Ljc1OCAxLjkzOCAxLjM0NyAzLjAzMi4yMDcuMzM2LjI5My42NzIuMjkzLjk2OSAwIC40MTgtLjI1NC44NC0uOCAxLjI2MWwtMi42NTMgMS43N2MtLjM3OS4yNS0uNzU4LjM3OS0xLjA5My4zNzktLjQyMiAwLS44NDQtLjIxMS0xLjI2Ni0uNTlhMTMuMjggMTMuMjggMCAwIDEtMS41MTYtMS45OCAzNC4xNTMgMzQuMTUzIDAgMCAxLTEuMzA0LTIuNDg1Yy0zLjI4MiAzLjg3NS03LjQxIDUuODEzLTEyLjM4IDUuODEzLTMuNTM1IDAtNi4zNTUtMS4wMTItOC40MjEtMy4wMzItMi4wNjMtMi4wMjMtMy4xMTQtNC43MTgtMy4xMTQtOC4wODYgMC0zLjU3OCAxLjI2Mi02LjQ4NCAzLjgzMy04LjY3MSAyLjU2Ni0yLjE5MiA1Ljk3Ni0zLjI4NiAxMC4zMTYtMy4yODYgMS40MyAwIDIuOTAyLjEyNSA0LjQ2LjMzNiAxLjU2LjIxMSAzLjE2MS41NDcgNC44NDUuOTI2di0zLjA3NGMwLTMuMi0uNjc2LTUuNDMtMS45OC02LjczNEMyNi4wNjEgMzIuNjMzIDIzLjc4OCAzMiAyMC41NDYgMzJjLTEuNDczIDAtMi45ODguMTY4LTQuNTQ3LjU0N2EzMy40MTYgMzMuNDE2IDAgMCAwLTQuNTQ3IDEuNDMzYy0uNjc2LjI5My0xLjE4LjQ2MS0xLjQ3My41NDctLjI5Ni4wODItLjUwNy4xMjUtLjY3NS4xMjUtLjU5IDAtLjg4My0uNDIyLS44ODMtMS4zMDR2LTIuMDYzYzAtLjY3Ni4wODItMS4xOC4yOTMtMS40NzYuMjEtLjI5My41OS0uNTg2IDEuMTgtLjg4MyAxLjQ3Mi0uNzU4IDMuMjQyLTEuMzkgNS4zMDQtMS44OTUgMi4wNjMtLjU0NyA0LjI1NC0uOCA2LjU3LS44IDUuMDA4IDAgOC42NzIgMS4xMzYgMTEuMDMyIDMuNDEgMi4zMTYgMi4yNzMgMy40OTIgNS43MjYgMy40OTIgMTAuMzU5djEzLjY0Wm0tMTcuMDk0IDYuNDAzYzEuMzg3IDAgMi44Mi0uMjU0IDQuMzM2LS43NTggMS41MTYtLjUwOCAyLjg2My0xLjQzMyA0LTIuNjk1LjY3Mi0uOCAxLjE4LTEuNjg0IDEuNDMtMi42OTUuMjU0LTEuMDEyLjQyMi0yLjIzLjQyMi0zLjY2NXYtMS43NjVhMzQuNDAxIDM0LjQwMSAwIDAgMC0zLjg3MS0uNzE5IDMxLjgxNiAzMS44MTYgMCAwIDAtMy45NjEtLjI1Yy0yLjgyIDAtNC44ODMuNTQ3LTYuMjc0IDEuNjg0LTEuMzg3IDEuMTM2LTIuMDYyIDIuNzM0LTIuMDYyIDQuODQgMCAxLjk4LjUwNCAzLjQ1MyAxLjU1OCA0LjQ2NCAxLjAxMiAxLjA1MSAyLjQ4NSAxLjU1OSA0LjQyMiAxLjU1OVptMzMuODA5IDQuNTQ3Yy0uNzU4IDAtMS4yNjItLjEyNS0xLjU5OC0uNDIyLS4zNC0uMjU0LS42MzMtLjg0LS44ODctMS42NEw0MC43MTUgMjkuOThjLS4yNS0uODQzLS4zOC0xLjM5LS4zOC0xLjY4NyAwLS42NzIuMzM3LTEuMDUgMS4wMTMtMS4wNWg0LjEyNWMuOCAwIDEuMzQ3LjEyNCAxLjY0NC40MjEuMzM2LjI1LjU5Ljg0Ljg0IDEuNjRsNy4wNzQgMjcuODc2IDYuNTctMjcuODc1Yy4yMDgtLjg0LjQ2Mi0xLjM5Ljc5Ny0xLjY0LjM0LS4yNTUuOTMtLjQyMyAxLjY4OC0uNDIzaDMuMzY3Yy44IDAgMS4zNDguMTI1IDEuNjg0LjQyMi4zMzYuMjUuNjMzLjg0LjggMS42NGw2LjY1MyAyOC4yMTIgNy4yODUtMjguMjExYy4yNS0uODQuNTQ3LTEuMzkuODQtMS42NC4zMzYtLjI1NS44ODctLjQyMyAxLjY0NC0uNDIzaDMuOTE0Yy42NzYgMCAxLjA1NS4zMzYgMS4wNTUgMS4wNTEgMCAuMjEtLjA0My40MjItLjA4Ni42NzYtLjA0My4yNTQtLjEyNS41OS0uMjkzIDEuMDVMODAuODAxIDYyLjU3Yy0uMjU0Ljg0LS41NDcgMS4zODctLjg4NyAxLjY0LS4zMzYuMjU1LS44ODMuNDIzLTEuNTk4LjQyM2gtMy42MmMtLjgwMSAwLTEuMzQ4LS4xMy0xLjY4NC0uNDIyLS4zNC0uMjk3LS42MzMtLjg0NC0uODAxLTEuNjg0bC02LjUyNy0yNy4xNi02LjQ4NSAyNy4xMTdjLS4yMS44NDQtLjQ2IDEuMzkxLS44IDEuNjg0LS4zMzcuMjk3LS45MjYuNDIyLTEuNjg0LjQyMlptNTQuMTA1IDEuMTM3Yy0yLjE4NyAwLTQuMzc5LS4yNTQtNi40ODQtLjc1OC0yLjEwNi0uNTA0LTMuNzQ2LTEuMDU1LTQuODQtMS42ODQtLjY3Ni0uMzc5LTEuMTM3LS44LTEuMzA1LTEuMThhMi45MTkgMi45MTkgMCAwIDEtLjI1NC0xLjE4di0yLjE0OGMwLS44ODIuMzM2LTEuMzA0Ljk3LTEuMzA0LjI1IDAgLjUwMy4wNDMuNzU3LjEyOS4yNS4wODIuNjI5LjI1IDEuMDUuNDE4YTIzLjEwMiAyMy4xMDIgMCAwIDAgNC42MzQgMS40NzZjMS42ODMuMzM2IDMuMzI0LjUwNCA1LjAxMS41MDQgMi42NTMgMCA0LjcxNS0uNDY1IDYuMTQ1LTEuMzkgMS40MzMtLjkyNiAyLjE5MS0yLjI3NCAyLjE5MS00IDAtMS4xOC0uMzc5LTIuMTQ1LTEuMTM2LTIuOTQ2LS43NTgtLjgtMi4xOTItMS41MTYtNC4yNTQtMi4xOTFsLTYuMTA2LTEuODk1Yy0zLjA3NC0uOTY5LTUuMzQ4LTIuMzk4LTYuNzM0LTQuMjkzLTEuMzktMS44NTUtMi4xMDYtMy45MTgtMi4xMDYtNi4xMDUgMC0xLjc3LjM4LTMuMzI4IDEuMTM3LTQuNjc2YTEwLjgyOSAxMC44MjkgMCAwIDEgMy4wMzEtMy40NTNjMS4yNjItLjk2NSAyLjY5Ni0xLjY4NCA0LjM4LTIuMTg4IDEuNjgzLS41MDQgMy40NTItLjcxNSA1LjMwNC0uNzE1LjkyNiAwIDEuODk0LjA0MyAyLjgyLjE2OC45NjkuMTI1IDEuODUyLjI5MyAyLjczOC40NjEuODQuMjExIDEuNjQxLjQyMiAyLjM5OS42NzYuNzU4LjI1NCAxLjM0OC41MDQgMS43Ny43NTguNTkuMzM2IDEuMDExLjY3MiAxLjI2MSAxLjA1LjI1NC4zNC4zNzkuODAyLjM3OSAxLjM5MXYxLjk4YzAgLjg4NC0uMzM2IDEuMzQ4LS45NjkgMS4zNDgtLjMzNiAwLS44ODMtLjE3MS0xLjU5Ny0uNTA3LTIuNDAzLTEuMDk0LTUuMDk4LTEuNjQxLTguMDg2LTEuNjQxLTIuMzk5IDAtNC4yOTMuMzc5LTUuNTk4IDEuMTgtMS4zMDkuNzk3LTEuOTggMi4wMi0xLjk4IDMuNzQ2IDAgMS4xOC40MjEgMi4xOTEgMS4yNjEgMi45ODguODQ0LjggMi40MDMgMS42MDIgNC42MzMgMi4zMTZsNS45OCAxLjg5NWMzLjAzMi45NjkgNS4yMiAyLjMxNiA2LjUyNCA0LjA0MyAxLjMwNSAxLjcyNyAxLjkzOCAzLjcwNyAxLjkzOCA1Ljg5NSAwIDEuODEyLS4zOCAzLjQ1My0xLjA5NCA0Ljg4Mi0uNzU4IDEuNDM0LTEuNzcgMi42OTYtMy4wNzQgMy43MDctMS4zMDUgMS4wNTEtMi44NjQgMS44MDktNC42NzIgMi4zNi0xLjg5NS41ODYtMy44NzUuODgzLTYuMDI0Ljg4M1ptMCAwIi8+Cgk8cGF0aCBmaWxsPSIjZjkwIiBkPSJNMTE4IDczLjM0OGMtNC40MzIuMDYzLTkuNjY0IDEuMDUyLTEzLjYyMSAzLjgzMi0xLjIyMy44ODMtMS4wMTIgMi4wNjIuMzM2IDEuODk0IDQuNTA4LS41NDcgMTQuNDQtMS43MjYgMTYuMjEuNTQ3IDEuNzcgMi4yMy0xLjk3NiAxMS42Mi0zLjY2MyAxNS43OS0uNTA0IDEuMjYuNTkgMS43NjkgMS43MjYuOCA3LjQxLTYuMjMxIDkuMzQ4LTE5LjI0MiA3LjgzMi0yMS4xMzctLjc1Ny0uOTI1LTQuMzg4LTEuNzktOC44Mi0xLjcyNnpNMS42MyA3NS44NTljLS45MjcuMTE2LTEuMzQ3IDEuMjM2LS4zNjggMi4xMjEgMTYuNTA4IDE0LjkwMiAzOC4zNTkgMjMuODcyIDYyLjYxMyAyMy44NzIgMTcuMzA1IDAgMzcuNDMtNS40MyA1MS4yODEtMTUuNjYgMi4yNzMtMS42ODguMjk3LTQuMjU0LTIuMDItMy4yMDQtMTUuNTM0IDYuNTctMzIuNDIxIDkuNzctNDcuNzg4IDkuNzctMjIuNzc4IDAtNDQuOC02LjI3My02Mi42NTMtMTYuNjMzLS4zOS0uMjMxLS43NTUtLjMwNC0xLjA2NC0uMjY2eiIvPgo8L3N2Zz4=" x="452" y="642" width="36" height="36">
+</image>
+<text x="500" y="656.5" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">AWS</text>
+<text x="500" y="677.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">public price files</text>
+<rect x="680" y="618" width="224" height="84" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<image href="data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImF6dXJlLW9yaWdpbmFsLWEiIHgxPSI2MC45MTkiIHkxPSI5LjYwMiIgeDI9IjE4LjY2NyIgeTI9IjEzNC40MjMiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjMTE0QThCIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDY2OUJDIi8+PC9saW5lYXJHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImF6dXJlLW9yaWdpbmFsLWIiIHgxPSI3NC4xMTciIHkxPSI2Ny43NzIiIHgyPSI2NC4zNDQiIHkyPSI3MS4wNzYiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLW9wYWNpdHk9Ii4zIi8+PHN0b3Agb2Zmc2V0PSIuMDcxIiBzdG9wLW9wYWNpdHk9Ii4yIi8+PHN0b3Agb2Zmc2V0PSIuMzIxIiBzdG9wLW9wYWNpdHk9Ii4xIi8+PHN0b3Agb2Zmc2V0PSIuNjIzIiBzdG9wLW9wYWNpdHk9Ii4wNSIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1vcGFjaXR5PSIwIi8+PC9saW5lYXJHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImF6dXJlLW9yaWdpbmFsLWMiIHgxPSI2OC43NDIiIHkxPSI1Ljk2MSIgeDI9IjExNS4xMjIiIHkyPSIxMjkuNTI1IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agc3RvcC1jb2xvcj0iIzNDQ0JGNCIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzI4OTJERiIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxwYXRoIGQ9Ik00Ni4wOS4wMDJoNDAuNjg1TDQ0LjU0MSAxMjUuMTM3YTYuNDg1IDYuNDg1IDAgMDEtNi4xNDYgNC40MTNINi43MzNhNi40ODIgNi40ODIgMCAwMS01LjI2Mi0yLjY5OSA2LjQ3NCA2LjQ3NCAwIDAxLS44NzYtNS44NDhMMzkuOTQ0IDQuNDE0QTYuNDg4IDYuNDg4IDAgMDE0Ni4wOSAweiIgZmlsbD0idXJsKCNhenVyZS1vcmlnaW5hbC1hKSIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLjU4NyA0LjQ2OCkgc2NhbGUoLjkxOTA0KSIvPjxwYXRoIGQ9Ik05Ny4yOCA4MS42MDdIMzcuOTg3YTIuNzQzIDIuNzQzIDAgMDAtMS44NzQgNC43NTFsMzguMSAzNS41NjJhNS45OTEgNS45OTEgMCAwMDQuMDg3IDEuNjFoMzMuNTc0eiIgZmlsbD0iIzAwNzhkNCIvPjxwYXRoIGQ9Ik00Ni4wOS4wMDJBNi40MzQgNi40MzQgMCAwMDM5LjkzIDQuNUwuNjQ0IDEyMC44OTdhNi40NjkgNi40NjkgMCAwMDYuMTA2IDguNjUzaDMyLjQ4YTYuOTQyIDYuOTQyIDAgMDA1LjMyOC00LjUzMWw3LjgzNC0yMy4wODkgMjcuOTg1IDI2LjEwMWE2LjYxOCA2LjYxOCAwIDAwNC4xNjUgMS41MTloMzYuMzk2bC0xNS45NjMtNDUuNjE2LTQ2LjUzMy4wMTFMODYuOTIyLjAwMnoiIGZpbGw9InVybCgjYXp1cmUtb3JpZ2luYWwtYikiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC41ODcgNC40NjgpIHNjYWxlKC45MTkwNCkiLz48cGF0aCBkPSJNOTguMDU1IDQuNDA4QTYuNDc2IDYuNDc2IDAgMDA5MS45MTcuMDAySDQ2LjU3NWE2LjQ3OCA2LjQ3OCAwIDAxNi4xMzcgNC40MDZsMzkuMzUgMTE2LjU5NGE2LjQ3NiA2LjQ3NiAwIDAxLTYuMTM3IDguNTVoNDUuMzQ0YTYuNDggNi40OCAwIDAwNi4xMzYtOC41NXoiIGZpbGw9InVybCgjYXp1cmUtb3JpZ2luYWwtYykiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC41ODcgNC40NjgpIHNjYWxlKC45MTkwNCkiLz48L3N2Zz4=" x="692" y="642" width="36" height="36">
+</image>
+<text x="740" y="656.5" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Azure</text>
+<text x="740" y="677.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">public price endpoint</text>
+<rect x="920" y="618" width="224" height="84" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48cGF0aCBmaWxsPSIjZWE0NTM1IiBkPSJNODAuNiA0MC4zaC40bC0uMi0uMiAxNC0xNHYtLjNjLTExLjgtMTAuNC0yOC4xLTE0LTQzLjItOS41QzM2LjUgMjAuOCAyNC45IDMyLjggMjAuNyA0OGMuMi0uMS41LS4yLjgtLjIgNS4yLTMuNCAxMS40LTUuNCAxNy45LTUuNCAyLjIgMCA0LjMuMiA2LjQuNi4xLS4xLjItLjEuMy0uMSA5LTkuOSAyNC4yLTExLjEgMzQuNi0yLjZoLS4xeiIvPjxwYXRoIGZpbGw9IiM1NTdlYmYiIGQ9Ik0xMDguMSA0Ny44Yy0yLjMtOC41LTcuMS0xNi4yLTEzLjgtMjIuMUw4MCAzOS45YzYgNC45IDkuNSAxMi4zIDkuMyAyMHYyLjVjMTYuOSAwIDE2LjkgMjUuMiAwIDI1LjJINjMuOXYyMGgtLjFsLjEuMmgyNS40YzE0LjYuMSAyNy41LTkuMyAzMS44LTIzLjEgNC4zLTEzLjgtMS0yOC44LTEzLTM2Ljl6Ii8+PHBhdGggZmlsbD0iIzM2YTg1MiIgZD0iTTM5IDEwNy45aDI2LjNWODcuN0gzOWMtMS45IDAtMy43LS40LTUuNC0xLjFsLTE1LjIgMTQuNnYuMmM2IDQuMyAxMy4yIDYuNiAyMC43IDYuNnoiLz48cGF0aCBmaWxsPSIjZjliYzE1IiBkPSJNNDAuMiA0MS45Yy0xNC45LjEtMjguMSA5LjMtMzIuOSAyMi44LTQuOCAxMy42IDAgMjguNSAxMS44IDM3LjNsMTUuNi0xNC45Yy04LjYtMy43LTEwLjYtMTQuNS00LTIwLjggNi42LTYuNCAxNy44LTQuNCAyMS43IDMuOEw2OCA1NS4yQzYxLjQgNDYuOSA1MS4xIDQyIDQwLjIgNDIuMXoiLz48L3N2Zz4=" x="932" y="642" width="36" height="36">
+</image>
+<text x="980" y="656.5" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Google Cloud</text>
+<text x="980" y="677.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">needs your own key</text>
+<rect x="1280" y="490" width="260" height="84" rx="6" fill="#e2f2e0" stroke="#2c7a2c" stroke-width="2.2">
+</rect>
+<text x="1295" y="528.5" font-size="16.5" font-weight="700" fill="#22641f" text-anchor="start">Price found</text>
+<text x="1295" y="549.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">with its source and date</text>
+<rect x="1280" y="618" width="260" height="84" rx="6" fill="#fdeceb" stroke="#b3261b" stroke-width="2.2">
+</rect>
+<text x="1295" y="656.5" font-size="16.5" font-weight="700" fill="#a01f15" text-anchor="start">Price missing</text>
+<text x="1295" y="677.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">nothing is guessed</text>
+<rect x="60" y="878" width="280" height="92" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<text x="75" y="911" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Calculate</text>
+<text x="75" y="932" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">quantity times price,</text>
+<text x="75" y="951" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">730 hours a month</text>
+<rect x="420" y="878" width="280" height="92" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<text x="435" y="911" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Coverage check</text>
+<text x="435" y="932" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">every price found,</text>
+<text x="435" y="951" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">no open warnings</text>
+<rect x="800" y="832" width="400" height="80" rx="6" fill="#e2f2e0" stroke="#2c7a2c" stroke-width="2.2">
+</rect>
+<text x="815" y="868.5" font-size="16.5" font-weight="700" fill="#22641f" text-anchor="start">Complete</text>
+<text x="815" y="889.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">totals, ranking and savings</text>
+<rect x="800" y="928" width="400" height="80" rx="6" fill="#fdeceb" stroke="#b3261b" stroke-width="2.2">
+</rect>
+<text x="815" y="964.5" font-size="16.5" font-weight="700" fill="#a01f15" text-anchor="start">Incomplete</text>
+<text x="815" y="985.5" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">no total, budget check says block</text>
+<rect x="1280" y="878" width="260" height="92" rx="6" fill="#ffffff" stroke="#8a97a5" stroke-width="1.6">
+</rect>
+<text x="1295" y="911" font-size="16.5" font-weight="700" fill="#1b2430" text-anchor="start">Report</text>
+<text x="1295" y="932" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">Markdown, JSON, CSV</text>
+<text x="1295" y="951" font-size="14.5" font-weight="400" fill="#4a5866" text-anchor="start">or FOCUS</text>
+<g>
+<rect x="769.0" y="524.0" width="82.1" height="18.0" fill="#f7f4fc">
+</rect>
+<text x="810" y="537" font-size="14.5" font-weight="700" fill="#33475b" text-anchor="middle">row found</text>
+</g>
+<g>
+<rect x="205.0" y="588.0" width="60.2" height="18.0" fill="#f7f4fc">
+</rect>
+<text x="211" y="601" font-size="14.5" font-weight="700" fill="#33475b" text-anchor="start">no row</text>
+</g>
+<g>
+<rect x="1225.0" y="582.0" width="95.8" height="18.0" fill="#f7f4fc">
+</rect>
+<text x="1231" y="595" font-size="14.5" font-weight="700" fill="#33475b" text-anchor="start">exact match</text>
+</g>
+<g>
+<rect x="1199.9" y="652.0" width="40.2" height="18.0" fill="#f7f4fc">
+</rect>
+<text x="1220" y="665" font-size="14.5" font-weight="700" fill="#c02617" text-anchor="middle">else</text>
+</g>
+</svg>
